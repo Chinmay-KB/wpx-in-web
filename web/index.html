@@ -5,81 +5,41 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#06080d">
-<title>Windows Phone 8.1, in your browser</title>
+<title>Windows Phone 8.1</title>
 <style>
-  :root {
-    --accent: #3d6bff;      /* Windows Phone tile blue */
-    --cyan: #00cfff;        /* boot-logo cyan */
-    --s: 1;                 /* device scale, set from JS */
-  }
+  :root { --s: 1; /* device scale, set from JS */ }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; }
   body {
-    color: #e8ecf4; overflow: hidden;
-    font-family: "Segoe UI", "Segoe UI Light", system-ui, -apple-system, "Helvetica Neue", sans-serif;
+    overflow: hidden; color: #9aa3b5;
+    font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", sans-serif;
     background:
-      radial-gradient(900px 600px at 78% 40%, rgba(61,107,255,.22), transparent 60%),
-      radial-gradient(700px 500px at 10% 90%, rgba(0,207,255,.10), transparent 60%),
+      radial-gradient(800px 700px at 50% 45%, rgba(61,107,255,.18), transparent 65%),
       #06080d;
   }
-  /* faint grid, a nod to the tile layout */
-  body::before { content: ""; position: fixed; inset: 0; pointer-events: none; opacity: .5;
-    background-image: linear-gradient(rgba(255,255,255,.025) 1px, transparent 1px),
-                      linear-gradient(90deg, rgba(255,255,255,.025) 1px, transparent 1px);
-    background-size: 56px 56px;
-    mask-image: radial-gradient(ellipse at 60% 45%, #000 20%, transparent 75%);
-    -webkit-mask-image: radial-gradient(ellipse at 60% 45%, #000 20%, transparent 75%); }
 
-  #layout { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; gap: 72px; padding: 20px; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
 
-  /* ---------- info panel ---------- */
-  #panel { width: 440px; flex: none; }
-  #eyebrow { display: flex; align-items: center; gap: 10px; font-size: 12px; letter-spacing: .18em;
-    text-transform: uppercase; color: var(--cyan); font-weight: 600; }
-  #eyebrow svg { width: 18px; height: 18px; }
-  h1 { margin: 14px 0 0; font-weight: 200; font-size: 54px; line-height: 1.04; letter-spacing: -.02em; }
-  h1 b { font-weight: 300; color: var(--cyan); }
-  #lead { margin: 22px 0 0; font-size: 17px; line-height: 1.55; font-weight: 300; color: #b9c2d3; }
-  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 26px; }
-  .chip { padding: 6px 12px; font-size: 12px; font-weight: 600; letter-spacing: .04em; color: #fff;
-    background: var(--accent); }
-  .chip.alt { background: transparent; border: 1px solid rgba(255,255,255,.22); color: #cfd6e4; font-weight: 400; }
-  .facts { margin: 30px 0 0; padding: 0; list-style: none; font-size: 14px; color: #93a0b6; font-weight: 300; line-height: 1.5; }
-  .facts li { padding-left: 18px; position: relative; margin-bottom: 8px; }
-  .facts li::before { content: ""; position: absolute; left: 0; top: .6em; width: 7px; height: 7px; background: var(--accent); }
-  #viewonly { margin-top: 26px; padding: 12px 14px; border-left: 3px solid var(--cyan); background: rgba(255,255,255,.04);
-    font-size: 13px; color: #c6cedd; font-weight: 300; }
-
-  /* ---------- device ---------- */
-  #deviceWrap { width: calc(520px * var(--s)); height: calc(900px * var(--s)); flex: none; }
+  /* Minimal frame: a 480x800 screen (the standard WP8 size) inside an even thin bezel. */
+  #deviceWrap { width: calc(512px * var(--s)); height: calc(832px * var(--s)); flex: none; }
   #device {
-    position: relative; width: 520px; height: 900px; transform: scale(var(--s)); transform-origin: top left;
-    padding: 52px 20px 0; border-radius: 46px;
-    background: linear-gradient(150deg, #2b2f37 0%, #14161a 45%, #0b0c0e 100%);
+    position: relative; width: 512px; height: 832px; padding: 16px;
+    transform: scale(var(--s)); transform-origin: top left; border-radius: 44px;
+    background: #0c0d10;
     box-shadow:
-      0 0 0 1px rgba(255,255,255,.10),
-      inset 0 0 0 2px #090a0c,
-      inset 0 2px 1px rgba(255,255,255,.12),
-      0 40px 90px rgba(0,0,0,.65),
-      0 0 140px rgba(61,107,255,.20);
+      0 0 0 2px #1d2026,
+      0 0 0 3px rgba(255,255,255,.06),
+      inset 0 1px 0 rgba(255,255,255,.10),
+      0 30px 80px rgba(0,0,0,.6),
+      0 0 110px rgba(61,107,255,.16);
   }
-  #device::before { /* earpiece slot */
-    content: ""; position: absolute; top: 22px; left: 50%; width: 84px; height: 7px; margin-left: -42px;
-    border-radius: 4px; background: #050607; box-shadow: inset 0 1px 2px #000, 0 1px 0 rgba(255,255,255,.07); }
-  #device::after { /* front camera */
-    content: ""; position: absolute; top: 20px; left: calc(50% + 70px); width: 11px; height: 11px; border-radius: 50%;
-    background: radial-gradient(circle at 35% 35%, #2b3b66 0%, #0a0d16 55%, #000 100%); }
-  #phone { position: relative; width: 480px; height: 768px; overflow: hidden; background: #000; border-radius: 3px;
-    box-shadow: 0 0 0 2px #000, 0 0 30px rgba(0,0,0,.8) inset; }
+  #phone { position: relative; width: 480px; height: 800px; overflow: hidden; background: #000; border-radius: 30px; }
   #screen_container { position: absolute; left: 0; top: 0; }
   #screen_container canvas { display: block; }
-  #navbar { height: 80px; display: flex; align-items: center; justify-content: space-around; padding: 0 44px; color: #8e97a8; }
-  #navbar svg { width: 30px; height: 30px; stroke: currentColor; fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-  #navbar .win { fill: currentColor; stroke: none; }
 
-  /* ---------- Windows Phone style loading screen ---------- */
-  #loading { position: absolute; inset: 0; background: #000; z-index: 5;
-    display: flex; flex-direction: column; align-items: center; justify-content: center; transition: opacity .7s ease; }
+  /* ---------- Windows Phone style loading screen: dots only ---------- */
+  #loading { position: absolute; inset: 0; background: #000; z-index: 5; display: flex; align-items: center;
+    justify-content: center; transition: opacity .7s ease; }
   #loading.done { opacity: 0; pointer-events: none; }
   .dots { position: relative; width: 100%; height: 8px; overflow: hidden; }
   .dots i { position: absolute; top: 0; left: -4%; width: 6px; height: 6px; border-radius: 50%;
@@ -95,39 +55,19 @@
     72%  { left: 64%;  opacity: 1; animation-timing-function: cubic-bezier(.7,0,.9,.3); }
     100% { left: 104%; opacity: 1; }
   }
-  #msg { margin-top: 40px; font-weight: 200; font-size: 26px; letter-spacing: .01em; text-align: center; padding: 0 24px; }
-  #sub { margin-top: 10px; font-size: 14px; font-weight: 300; color: #8a8a8a; min-height: 1.3em; text-align: center; padding: 0 24px; }
+  #bar { position: absolute; left: 0; bottom: 0; height: 3px; width: 0; background: #3d6bff; transition: width .25s linear; }
 
-  /* ---------- narrow screens: device only ---------- */
-  @media (max-width: 900px) {
-    #panel { display: none; }
-    #layout { gap: 0; }
-  }
-  #foot { position: fixed; left: 0; right: 0; bottom: 8px; text-align: center; font-size: 11px; color: #4b5568; display: none; }
-  @media (max-width: 900px) { #foot { display: block; } }
+  /* ---------- repo link ---------- */
+  #repo { position: fixed; top: 16px; right: 16px; z-index: 20; }
+  #repo a { display: flex; align-items: center; justify-content: center; width: 42px; height: 42px; border-radius: 50%;
+    color: #aab3c5; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.04);
+    transition: color .2s, border-color .2s, background .2s; }
+  #repo a:hover { color: #fff; border-color: rgba(255,255,255,.35); background: rgba(255,255,255,.09); }
+  #repo svg { width: 22px; height: 22px; fill: currentColor; }
 </style>
 </head>
 <body>
-<div id="layout">
-  <section id="panel">
-    <div id="eyebrow">
-      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M2 4.5l8.2-1.1v8H2zM11.3 3.2L22 1.7v9.7H11.3zM2 12.6h8.2v8L2 19.5zM11.3 12.6H22v9.7l-10.7-1.5z"/></svg>
-      Live demo
-    </div>
-    <h1>Windows Phone <b>8.1</b>,<br>in your browser.</h1>
-    <p id="lead">A real Windows Phone 8.1 system image, booted by an x86 emulator running entirely in WebAssembly. No streaming, no server-side emulation.</p>
-    <div class="chips">
-      <span class="chip">WebAssembly</span>
-      <span class="chip alt">x86 · v86</span>
-      <span class="chip alt">NT kernel</span>
-    </div>
-    <ul class="facts">
-      <li>Starts from a saved snapshot, so it appears in seconds instead of a ten minute cold boot.</li>
-      <li>The disk is fetched lazily in small pieces, only what the phone actually reads.</li>
-    </ul>
-    <div id="viewonly">View-only for now. Touch, mouse and keyboard input are not supported yet.</div>
-  </section>
-
+<div id="stage">
   <div id="deviceWrap">
     <div id="device">
       <div id="phone">
@@ -137,19 +77,17 @@
         </div>
         <div id="loading">
           <div class="dots"><i></i><i></i><i></i><i></i><i></i></div>
-          <div id="msg">Loading Windows Phone</div>
-          <div id="sub">Preparing...</div>
+          <div id="bar"></div>
         </div>
-      </div>
-      <div id="navbar" aria-hidden="true">
-        <svg viewBox="0 0 24 24"><path d="M19 12H5M11 5l-7 7 7 7"/></svg>
-        <svg viewBox="0 0 24 24"><path class="win" d="M3 5.2l7.6-1v7.2H3zM11.8 4l9.2-1.3v8.8h-9.2zM3 12.6h7.6v7.2L3 18.8zM11.8 12.6H21v8.8l-9.2-1.3z"/></svg>
-        <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg>
       </div>
     </div>
   </div>
 </div>
-<div id="foot">Windows Phone 8.1 in your browser. View-only for now.</div>
+<div id="repo">
+  <a href="https://github.com/Chinmay-KB/wpx-in-web" target="_blank" rel="noopener" aria-label="GitHub repository" title="GitHub">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+  </a>
+</div>
 
 <script src="libv86.js"></script>
 <script>
@@ -158,9 +96,8 @@ const t0 = Date.now();
 const sec = () => Math.round((Date.now() - t0) / 1000);
 const params = new URLSearchParams(location.search);
 const DEBUG = params.has("debug") || params.has("autosave") || location.hostname === "127.0.0.1";
-const msg = document.getElementById("msg");
-const sub = document.getElementById("sub");
 const loading = document.getElementById("loading");
+const bar = document.getElementById("bar");
 
 function log(line) {
   const l = "[" + sec() + "s] " + line;
@@ -168,99 +105,130 @@ function log(line) {
   if (DEBUG) fetch("/log", { method: "POST", body: l }).catch(() => {});
 }
 
-// Scale the whole device (and keep the info panel beside it on wide screens).
+// Scale the device to fit the window.
 function fit() {
-  const wide = window.innerWidth > 900;
-  const availW = window.innerWidth - 40 - (wide ? 440 + 72 : 0);
-  const availH = window.innerHeight - (wide ? 40 : 64);
-  const s = Math.max(0.3, Math.min(1, availH / 900, availW / 520));
+  const availW = window.innerWidth - 32;
+  const availH = window.innerHeight - 32;
+  const s = Math.max(0.25, Math.min(1, availH / 832, availW / 512));
   document.documentElement.style.setProperty("--s", s.toFixed(4));
 }
 window.addEventListener("resize", fit);
 fit();
 
-// By default restore the saved VM state (/state.bin). ?cold=1 forces a cold boot;
-// ?autosave=N implies a cold boot (it is used to create the snapshot).
-const cold = params.get("cold") === "1" || params.has("autosave");
-const stateUrl = params.get("state") || (cold ? null : "/state.bin");
-
-msg.textContent = cold ? "Starting Windows Phone" : "Loading Windows Phone";
-
-const emulator = new V86({
-  ...(stateUrl ? { initial_state: { url: stateUrl } } : {}),
-  wasm_path: "v86.wasm",
-  memory_size: 1024 * 1024 * 1024,
-  vga_memory_size: 32 * 1024 * 1024,
-  screen_container: document.getElementById("screen_container"),
-  bios: { url: "seabios.bin" },
-  vga_bios: { url: "vgabios.bin" },
-  // Disk is fetched lazily as 256 KiB parts: /disk/disk-<start>-<end>.img
-  hda: { url: "/disk/disk.img", async: true, size: 10737418240, fixed_chunk_size: 262144, use_parts: true },
-  acpi: true,
-  autostart: true,
-});
-
-emulator.add_listener("emulator-ready", () => { log("emulator ready"); sub.textContent = "Starting..."; });
-emulator.add_listener("download-error", (e) => log("download error: " + (e && e.file_name)));
-emulator.add_listener("download-progress", (e) => {
-  const name = (e.file_name || "").split("/").pop();
-  if (/state|\.bin$/.test(name) && e.lengthComputable && e.total > 8 * 1024 * 1024) {
-    const pct = Math.floor(100 * e.loaded / e.total);
-    sub.textContent = "Downloading... " + pct + "% (" + Math.round(e.loaded / 1048576) + " of " + Math.round(e.total / 1048576) + " MB)";
-  } else if (e.file_index !== undefined && e.file_count) {
-    sub.textContent = "Loading... (" + (e.file_index + 1) + "/" + e.file_count + ")";
-  }
-});
-
-// Hide the loading screen when the guest draws its first non-black frame.
-let shown = false;
-const probe = document.createElement("canvas");
-probe.width = 64; probe.height = 48;
-const pctx = probe.getContext("2d", { willReadFrequently: true });
-const waitFrame = setInterval(() => {
-  const c = document.querySelector("#screen_container canvas");
-  if (!c || c.width === 0 || c.style.display === "none") return;
-  try {
-    pctx.drawImage(c, 0, 0, c.width, c.height, 0, 0, 64, 48);
-    const d = pctx.getImageData(0, 0, 64, 48).data;
-    let lit = 0;
-    for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] > 60) lit++;
-    if (lit > 20) {
-      shown = true;
-      clearInterval(waitFrame);
-      loading.classList.add("done");
-      log("first frame shown");
+// Download the snapshot as parallel parts, with a thin progress bar. Returns an ArrayBuffer or null.
+async function downloadState() {
+  const m = await fetch("/state/manifest.json");
+  if (!m.ok) return null;
+  const { size, csize, partSize, parts } = await m.json();
+  const out = new Uint8Array(size);
+  let cloaded = 0, written = 0;
+  // Each part is gzip-compressed; progress follows the compressed bytes that arrive.
+  const counter = () => new TransformStream({
+    transform(chunk, ctl) {
+      cloaded += chunk.length;
+      bar.style.width = Math.min(100, 100 * cloaded / csize).toFixed(1) + "%";
+      ctl.enqueue(chunk);
+    },
+  });
+  await Promise.all(parts.map(async (p, i) => {
+    const res = await fetch("/" + p.key);
+    if (!res.ok) throw new Error("part " + p.key + " HTTP " + res.status);
+    const reader = res.body.pipeThrough(counter()).pipeThrough(new DecompressionStream("gzip")).getReader();
+    let pos = i * partSize;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      out.set(value, pos);
+      pos += value.length;
+      written += value.length;
     }
-  } catch (e) { /* canvas not readable yet */ }
-}, 400);
-
-if (DEBUG) {
-  // ?autosave=SECONDS : save the VM state after that many seconds and POST it to /state.
-  const autosave = parseInt(params.get("autosave") || "0", 10);
-  if (autosave > 0) {
-    setTimeout(async () => {
-      log("saving state...");
-      try {
-        const state = await emulator.save_state();
-        log("state size " + state.byteLength + " bytes; uploading");
-        await fetch("/state", { method: "POST", body: state });
-        log("state saved");
-      } catch (e) { log("save_state failed: " + e); }
-    }, autosave * 1000);
-  }
-  // Self-reporting: post a canvas screenshot every 20 s so progress can be checked headlessly.
-  setInterval(() => {
-    const c = document.querySelector("#screen_container canvas");
-    if (c && c.width > 0) {
-      try {
-        fetch("/shot?name=t" + String(sec()).padStart(5, "0") + ".png", { method: "POST", body: c.toDataURL("image/png") }).catch(() => {});
-        let extra = "";
-        try { extra = " running=" + emulator.is_running() + " ins=" + emulator.get_instruction_counter(); } catch (e) {}
-        log("canvas " + c.width + "x" + c.height + extra + " shown=" + shown);
-      } catch (e) { log("shot error " + e); }
-    } else { log("no graphical canvas yet"); }
-  }, 20000);
+    if (pos - i * partSize !== p.size) throw new Error("part " + p.key + " has wrong size");
+  }));
+  if (written !== size) throw new Error("snapshot incomplete: " + written + "/" + size);
+  return out.buffer;
 }
+
+async function main() {
+  // Default: restore the saved VM state. ?cold=1 forces a cold boot; ?autosave=N implies one.
+  const cold = params.get("cold") === "1" || params.has("autosave");
+  let initial_state;
+  if (!cold) {
+    try {
+      const buf = await downloadState();
+      if (buf) initial_state = { buffer: buf };
+      else initial_state = { url: "/state.bin" };           // local dev fallback
+    } catch (e) { log("snapshot download failed: " + e); }
+  }
+  bar.style.width = "100%";
+
+  const emulator = new V86({
+    ...(initial_state ? { initial_state } : {}),
+    wasm_path: "v86.wasm",
+    memory_size: 1024 * 1024 * 1024,
+    vga_memory_size: 32 * 1024 * 1024,
+    screen_container: document.getElementById("screen_container"),
+    bios: { url: "seabios.bin" },
+    vga_bios: { url: "vgabios.bin" },
+    // Disk is fetched lazily as 256 KiB parts: /disk/disk-<start>-<end>.img
+    hda: { url: "/disk/disk.img", async: true, size: 10737418240, fixed_chunk_size: 262144, use_parts: true },
+    acpi: true,
+    autostart: true,
+  });
+  window.emulator = emulator;
+  emulator.add_listener("emulator-ready", () => log("emulator ready"));
+  emulator.add_listener("download-error", (e) => log("download error: " + (e && e.file_name)));
+
+  // Hide the loading screen when the guest draws its first non-black frame.
+  let shown = false;
+  const probe = document.createElement("canvas");
+  probe.width = 64; probe.height = 48;
+  const pctx = probe.getContext("2d", { willReadFrequently: true });
+  const waitFrame = setInterval(() => {
+    const c = document.querySelector("#screen_container canvas");
+    if (!c || c.width === 0 || c.style.display === "none") return;
+    try {
+      pctx.drawImage(c, 0, 0, c.width, c.height, 0, 0, 64, 48);
+      const d = pctx.getImageData(0, 0, 64, 48).data;
+      let lit = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] > 60) lit++;
+      if (lit > 20) {
+        shown = true;
+        clearInterval(waitFrame);
+        loading.classList.add("done");
+        log("first frame shown");
+      }
+    } catch (e) { /* canvas not readable yet */ }
+  }, 400);
+
+  if (DEBUG) {
+    // ?autosave=SECONDS : save the VM state after that many seconds and POST it to /state.
+    const autosave = parseInt(params.get("autosave") || "0", 10);
+    if (autosave > 0) {
+      setTimeout(async () => {
+        log("saving state...");
+        try {
+          const state = await emulator.save_state();
+          log("state size " + state.byteLength + " bytes; uploading");
+          await fetch("/state", { method: "POST", body: state });
+          log("state saved");
+        } catch (e) { log("save_state failed: " + e); }
+      }, autosave * 1000);
+    }
+    // Self-reporting: post a canvas screenshot every 20 s so progress can be checked headlessly.
+    setInterval(() => {
+      const c = document.querySelector("#screen_container canvas");
+      if (c && c.width > 0) {
+        try {
+          fetch("/shot?name=t" + String(sec()).padStart(5, "0") + ".png", { method: "POST", body: c.toDataURL("image/png") }).catch(() => {});
+          let extra = "";
+          try { extra = " running=" + emulator.is_running() + " ins=" + emulator.get_instruction_counter(); } catch (e) {}
+          log("canvas " + c.width + "x" + c.height + extra + " shown=" + shown);
+        } catch (e) { log("shot error " + e); }
+      } else { log("no graphical canvas yet"); }
+    }, 20000);
+  }
+}
+main();
 </script>
 </body>
 </html>

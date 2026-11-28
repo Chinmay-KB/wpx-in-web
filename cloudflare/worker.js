@@ -79,7 +79,21 @@ export default {
 
     if (path === "/robots.txt") return text(200, "User-agent: *\nDisallow: /\n");
 
-    // --- VM snapshot (streamed from parts) ---
+    // --- VM snapshot parts, served as plain files (the page assembles them) ---
+    const sm = path.match(/^\/state\/(manifest\.json|part-\d{3}(?:\.gz)?)$/);
+    if (sm) {
+      const obj = await env.BUCKET.get("state/" + sm[1]);
+      if (!obj) return text(404, "not found");
+      return withHeaders(new Response(request.method === "HEAD" ? null : obj.body, {
+        headers: {
+          "Content-Type": sm[1].endsWith(".json") ? TYPES.json : TYPES.bin,
+          "Content-Length": String(obj.size),
+          "Cache-Control": "public, max-age=3600",
+        },
+      }));
+    }
+
+    // --- VM snapshot (streamed from parts; truncates on large bodies, kept for reference) ---
     if (path === "/state.bin") {
       const m = await env.BUCKET.get("state/manifest.json");
       if (!m) return text(404, "no snapshot");
