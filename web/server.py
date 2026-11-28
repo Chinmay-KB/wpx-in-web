@@ -18,6 +18,11 @@ DISK = os.environ.get("WPX_DISK", "")
 OUT = os.environ.get("WPX_OUT", os.path.join(HERE, "out"))
 PORT = int(os.environ.get("PORT", "8000"))
 os.makedirs(OUT, exist_ok=True)
+V86_BUILD = os.path.join(HERE, "node_modules", "v86", "build")
+ALIASES = {  # the deployed site serves these at the root
+    "/libv86.js": os.path.join(V86_BUILD, "libv86.js"),
+    "/v86.wasm": os.path.join(V86_BUILD, "v86.wasm"),
+}
 
 
 class H(SimpleHTTPRequestHandler):
@@ -50,7 +55,8 @@ class H(SimpleHTTPRequestHandler):
                 code = 206
         n = end - start + 1
         self.send_response(code)
-        self.send_header("Content-Type", "application/octet-stream")
+        ctype = {"wasm": "application/wasm", "js": "text/javascript"}.get(path.rsplit(".", 1)[-1], "application/octet-stream")
+        self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(n))
         if code == 206:
@@ -77,6 +83,21 @@ class H(SimpleHTTPRequestHandler):
             return self._disk(False)
         if p == "/state.bin":
             return self._disk(False, os.path.join(OUT, "state.bin"))
+        if p in ALIASES:
+            return self._disk(False, ALIASES[p])
+        m = re.match(r"^/disk/disk-(\d+)-(\d+)\.img$", p)
+        if m:  # same URLs the Cloudflare Worker serves; slice the raw image
+            a, b = int(m.group(1)), int(m.group(2))
+            with open(DISK, "rb") as f:
+                f.seek(a)
+                data = f.read(b - a)
+            data += b"\0" * ((b - a) - len(data))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         return super().do_GET()
 
     def do_HEAD(self):

@@ -15,15 +15,31 @@ compiled to WebAssembly (v86 or QEMU-WASM), and show the phone shell on a canvas
 |------|-------|
 | Find a WP image (SDK emulator `flash.vhd`, WP 8.1 x86) | done |
 | Convert VHD to raw, read MBR/partitions/NTFS | done |
-| Boot natively in QEMU (BIOS, IDE, std VGA, TCG) | done: reaches the real Start screen |
+| Boot natively in QEMU (BIOS, IDE, std VGA, TCG) | done: renders the real Start screen |
 | Input (mouse/keyboard/touch) | blocked, see below |
-| Native boot with v86-like CPU features (single CPU, no SSSE3/SSE4/HPET) | done: baked image boots to Start screen on 1 CPU |
-| Bake first-run setup into the disk copy | done (needs 2 CPUs for the first run only) |
-| Boot in a browser (v86) | **done**: reaches the Start screen in headless Edge (~11 min cold boot), see `docs/start-screen-v86.png` |
-| Faster start (v86 `save_state` at the Start screen) | not started |
+| Bake first-run setup into the disk copy | done (completed with 2 CPUs) |
+| Guest stays alive after the Start screen renders | **unresolved**: see "Open problem" |
+| Boot in a browser (v86) | renders the same Start screen frame (~8.5 min); guest then stalls |
+| Snapshot restore (v86 `save_state`) | mechanism works, but the saved guest was already stalled |
+| Cloudflare hosting (R2 bucket + Worker on wpx.chinmaykabi.com) | infrastructure deployed; nothing uploaded yet |
 | Input via VMBus synthetic HID | not started |
 
-Plan A (current): **view-only** demo in the browser (OS boots, animates, renders).
+Plan A (current): **view-only** demo in the browser. Not yet met: the screen renders once
+but does not animate afterwards.
+
+## Open problem: the guest freezes after the Start screen renders
+
+Verified by hashing screenshots over time (identical hash = frozen):
+- v86 cold boot: frames change until ~500 s, then are byte-identical for 500+ s.
+- Native QEMU, baked disk: frozen at ~5-6 min with 1 CPU (restricted flags, HPET off),
+  2 CPUs (restricted flags), 1 CPU (restricted flags, HPET on) and 1 CPU (default CPU, HPET on).
+  So CPU count, CPU feature set and HPET are NOT the cause.
+- An earlier native run (2 CPUs, default CPU, USB tablet+keyboard attached, HPET on)
+  showed differing frames over time. The only differences from the frozen runs are the USB
+  devices and that run being the first-run bake. Next: re-test with and without
+  `-usb -device usb-tablet`, and check whether the guest is halted (QEMU process CPU
+  delta 0 suggests no timer interrupts are arriving).
+- Caveat on early notes: "boots to the Start screen" claims were based on a single frame.
 
 ## Findings (see docs/FINDINGS.md)
 

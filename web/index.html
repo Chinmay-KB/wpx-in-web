@@ -18,7 +18,7 @@
   <canvas style="display: none"></canvas>
 </div>
 
-<script src="node_modules/v86/build/libv86.js"></script>
+<script src="libv86.js"></script>
 <script>
 "use strict";
 const t0 = Date.now();
@@ -31,18 +31,22 @@ function log(msg) {
   fetch("/log", { method: "POST", body: line }).catch(() => {});
 }
 
-// ?state=URL restores a saved VM state instead of cold-booting.
-const stateUrl = new URLSearchParams(location.search).get("state");
+// By default restore the saved VM state (/state.bin). ?cold=1 forces a cold boot;
+// ?autosave=N implies a cold boot (it is used to create the snapshot).
+const params = new URLSearchParams(location.search);
+const cold = params.get("cold") === "1" || params.has("autosave");
+const stateUrl = params.get("state") || (cold ? null : "/state.bin");
 
 const emulator = new V86({
   ...(stateUrl ? { initial_state: { url: stateUrl } } : {}),
-  wasm_path: "node_modules/v86/build/v86.wasm",
+  wasm_path: "v86.wasm",
   memory_size: 1024 * 1024 * 1024,
   vga_memory_size: 32 * 1024 * 1024,
   screen_container: document.getElementById("screen_container"),
   bios: { url: "seabios.bin" },
   vga_bios: { url: "vgabios.bin" },
-  hda: { url: "/disk.raw", async: true, size: 10737418240 },
+  // Disk is fetched lazily as 256 KiB parts: /disk/disk-<start>-<end>.img
+  hda: { url: "/disk/disk.img", async: true, size: 10737418240, fixed_chunk_size: 262144, use_parts: true },
   acpi: true,
   autostart: true,
 });
@@ -72,7 +76,9 @@ setInterval(() => {
       fetch("/shot?name=t" + String(sec()).padStart(5, "0") + ".png", {
         method: "POST", body: c.toDataURL("image/png"),
       }).catch(() => {});
-      log("canvas " + c.width + "x" + c.height);
+      let extra = "";
+      try { extra = " running=" + emulator.is_running() + " ins=" + emulator.get_instruction_counter(); } catch (e) { extra = " (no counters: " + e + ")"; }
+      log("canvas " + c.width + "x" + c.height + extra);
     } catch (e) { log("shot error " + e); }
   } else {
     log("no graphical canvas yet (text mode or booting)");
