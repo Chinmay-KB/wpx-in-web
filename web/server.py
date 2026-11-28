@@ -32,8 +32,9 @@ class H(SimpleHTTPRequestHandler):
         self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
         super().end_headers()
 
-    def _disk(self, head):
-        size = os.path.getsize(DISK)
+    def _disk(self, head, path=None):
+        path = path or DISK
+        size = os.path.getsize(path)
         rng = self.headers.get("Range")
         start, end = 0, size - 1
         code = 200
@@ -58,7 +59,7 @@ class H(SimpleHTTPRequestHandler):
         if head:
             return
         try:
-            with open(DISK, "rb") as f:
+            with open(path, "rb") as f:
                 f.seek(start)
                 left = n
                 while left > 0:
@@ -71,8 +72,11 @@ class H(SimpleHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        if self.path.split("?")[0] == "/disk.raw":
+        p = self.path.split("?")[0]
+        if p == "/disk.raw":
             return self._disk(False)
+        if p == "/state.bin":
+            return self._disk(False, os.path.join(OUT, "state.bin"))
         return super().do_GET()
 
     def do_HEAD(self):
