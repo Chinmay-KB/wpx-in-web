@@ -1,0 +1,16 @@
+﻿# Never commit disk images or Microsoft binaries
+*.vhd
+*.vhdx
+*.avhd
+*.raw
+*.img
+*.ntfs
+*.hive
+*.fd
+# local tooling / scratch
+pylib/
+__pycache__/
+*.png
+*.log
+*.pid
+node_modules/
