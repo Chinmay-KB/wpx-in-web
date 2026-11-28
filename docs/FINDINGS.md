@@ -23,6 +23,13 @@
 - Once baked, the image boots to the Start screen on `-smp 1` in under 4 min.
   So: bake with 2 CPUs once, then run single-CPU (what v86 supports).
 
+## v86 in the browser
+- v86 0.5.494 (npm), BIOS seabios, `acpi: true`, 1 GB RAM, 32 MB VGA, 1 CPU,
+  async `hda` of the baked image over HTTP Range (`web/server.py`).
+- Headless Edge: boot logo at ~40 s, black gap, then the real Start screen with
+  live tiles and app list at ~700 s (about 11 min cold boot, no snapshot).
+- The disk is never preloaded: only the ranges the guest reads are fetched.
+
 ## Input
 - Drivers present: i8042prt, kbdclass, mouclass(wp), kbdhid, mouhid, hidusb,
   TchHID, vmbushid. No USB host stack (no hub/controller drivers).

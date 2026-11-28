@@ -19,7 +19,9 @@ compiled to WebAssembly (v86 or QEMU-WASM), and show the phone shell on a canvas
 | Input (mouse/keyboard/touch) | blocked, see below |
 | Native boot with v86-like CPU features (single CPU, no SSSE3/SSE4/HPET) | done: baked image boots to Start screen on 1 CPU |
 | Bake first-run setup into the disk copy | done (needs 2 CPUs for the first run only) |
-| Boot in a browser (v86 or QEMU-WASM) | not started |
+| Boot in a browser (v86) | **done**: reaches the Start screen in headless Edge (~11 min cold boot), see `docs/start-screen-v86.png` |
+| Faster start (v86 `save_state` at the Start screen) | not started |
+| Input via VMBus synthetic HID | not started |
 
 Plan A (current): **view-only** demo in the browser (OS boots, animates, renders).
 
