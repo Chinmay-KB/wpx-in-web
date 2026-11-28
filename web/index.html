@@ -46,6 +46,20 @@ const emulator = new V86({
 emulator.add_listener("emulator-ready", () => log("emulator ready"));
 emulator.add_listener("download-error", (e) => log("download error: " + (e && e.file_name)));
 
+// ?autosave=SECONDS : after that many seconds, save the VM state and POST it to /state.
+const autosave = parseInt(new URLSearchParams(location.search).get("autosave") || "0", 10);
+if (autosave > 0) {
+  setTimeout(async () => {
+    log("saving state...");
+    try {
+      const state = await emulator.save_state();
+      log("state size " + state.byteLength + " bytes; uploading");
+      await fetch("/state", { method: "POST", body: state });
+      log("state saved");
+    } catch (e) { log("save_state failed: " + e); }
+  }, autosave * 1000);
+}
+
 // Self-reporting: post a canvas screenshot every 20 s so progress can be checked headlessly.
 setInterval(() => {
   const c = document.querySelector("#screen_container canvas");

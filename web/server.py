@@ -89,6 +89,9 @@ class H(SimpleHTTPRequestHandler):
             data = body.split(b",", 1)[-1]
             with open(os.path.join(OUT, name), "wb") as f:
                 f.write(base64.b64decode(data))
+        elif path == "/state":
+            with open(os.path.join(OUT, "state.bin"), "wb") as f:
+                f.write(body)
         elif path == "/log":
             with open(os.path.join(OUT, "page.log"), "ab") as f:
                 f.write(body + b"\n")

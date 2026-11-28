@@ -30,6 +30,19 @@
   live tiles and app list at ~700 s (about 11 min cold boot, no snapshot).
 - The disk is never preloaded: only the ranges the guest reads are fetched.
 
+## Prior art: how the iOS 4.x demo likely works
+The tweet that started this describes userland emulation, not full-system
+emulation: the (open-source) XNU kernel runs in WASM and a small ARMv7
+interpreter runs the iOS binaries, handing syscalls to that kernel. That is
+lighter than booting a whole phone, but it needs an open kernel. The WP NT
+kernel is closed and the 8.1 userland is x86 with a large Win32/graphics layer,
+so full-system emulation (this repo) is the practical route for Windows Phone.
+
+## Snapshot
+- `?autosave=900` saves v86 state ~900 s after launch and POSTs it to
+  `/state`. Result: 436,392,292 bytes (about 416 MiB) at the Start screen.
+- Restore test, chunking and R2 upload are next.
+
 ## Input
 - Drivers present: i8042prt, kbdclass, mouclass(wp), kbdhid, mouhid, hidusb,
   TchHID, vmbushid. No USB host stack (no hub/controller drivers).
