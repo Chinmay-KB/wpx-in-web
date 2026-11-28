@@ -1,0 +1,21 @@
+﻿name: Deploy site
+on:
+  push:
+    branches: [main]
+    paths: ["web/index.html", "web/package*.json", "web/*.bin", "tools/deploy_site.py", ".github/workflows/deploy-site.yml"]
+  workflow_dispatch:
+concurrency: deploy-site
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: npm ci --ignore-scripts
+        working-directory: web
+      - run: python3 tools/deploy_site.py
+        env:
+          UPLOAD_TOKEN: ${{ secrets.UPLOAD_TOKEN }}
+      - name: Smoke test
+        run: curl -fsS -o /dev/null -A "wpx-ci/1.0" https://wpx.chinmaykabi.com/

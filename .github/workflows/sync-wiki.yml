@@ -1,0 +1,25 @@
+﻿name: Sync wiki
+on:
+  push:
+    branches: [main]
+    paths: ["wiki/**", ".github/workflows/sync-wiki.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: sync-wiki
+jobs:
+  wiki:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Push wiki/ to the GitHub wiki
+        run: |
+          git clone "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.wiki.git" /tmp/wiki
+          rsync -a --delete --exclude .git wiki/ /tmp/wiki/
+          cd /tmp/wiki
+          git config user.name "github-actions"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet && echo "wiki unchanged" && exit 0
+          git commit -m "Sync wiki from ${{ github.sha }}"
+          git push
