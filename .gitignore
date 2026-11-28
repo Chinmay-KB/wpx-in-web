@@ -14,3 +14,5 @@ __pycache__/
 *.log
 *.pid
 node_modules/
+web/out/
+web/*.png

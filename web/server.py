@@ -1,0 +1,102 @@
+"""Tiny dev server for wpx-in-web.
+
+- Serves static files from this directory.
+- Serves the (huge) disk image at /disk.raw with HTTP Range support.
+- POST /shot?name=x.png  saves a PNG data URL (for headless progress checks).
+- POST /log              appends text to the log file.
+
+Env: WPX_DISK (path to raw disk image), WPX_OUT (output dir for shots/logs), PORT.
+"""
+import base64
+import os
+import re
+import sys
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DISK = os.environ.get("WPX_DISK", "")
+OUT = os.environ.get("WPX_OUT", os.path.join(HERE, "out"))
+PORT = int(os.environ.get("PORT", "8000"))
+os.makedirs(OUT, exist_ok=True)
+
+
+class H(SimpleHTTPRequestHandler):
+    def __init__(self, *a, **k):
+        super().__init__(*a, directory=HERE, **k)
+
+    def log_message(self, fmt, *args):
+        pass  # keep the console quiet; the disk is read in many small ranges
+
+    def end_headers(self):
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
+        super().end_headers()
+
+    def _disk(self, head):
+        size = os.path.getsize(DISK)
+        rng = self.headers.get("Range")
+        start, end = 0, size - 1
+        code = 200
+        if rng:
+            m = re.match(r"bytes=(\d*)-(\d*)", rng)
+            if m:
+                if m.group(1):
+                    start = int(m.group(1))
+                    end = int(m.group(2)) if m.group(2) else size - 1
+                else:  # suffix range
+                    start = max(0, size - int(m.group(2)))
+                end = min(end, size - 1)
+                code = 206
+        n = end - start + 1
+        self.send_response(code)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(n))
+        if code == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        if head:
+            return
+        try:
+            with open(DISK, "rb") as f:
+                f.seek(start)
+                left = n
+                while left > 0:
+                    chunk = f.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def do_GET(self):
+        if self.path.split("?")[0] == "/disk.raw":
+            return self._disk(False)
+        return super().do_GET()
+
+    def do_HEAD(self):
+        if self.path.split("?")[0] == "/disk.raw":
+            return self._disk(True)
+        return super().do_HEAD()
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        body = self.rfile.read(n)
+        path, _, qs = self.path.partition("?")
+        if path == "/shot":
+            name = re.sub(r"[^A-Za-z0-9_.-]", "_", qs.replace("name=", "") or "shot.png")
+            data = body.split(b",", 1)[-1]
+            with open(os.path.join(OUT, name), "wb") as f:
+                f.write(base64.b64decode(data))
+        elif path == "/log":
+            with open(os.path.join(OUT, "page.log"), "ab") as f:
+                f.write(body + b"\n")
+        self.send_response(204)
+        self.end_headers()
+
+
+if __name__ == "__main__":
+    if not DISK or not os.path.exists(DISK):
+        print("warning: WPX_DISK not set or missing; /disk.raw will fail", file=sys.stderr)
+    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wpx-in-web</title>
+<style>
+  body { margin: 0; background: #111; color: #ccc; font: 14px system-ui, sans-serif; }
+  #bar { padding: 8px 12px; }
+  #screen_container { display: inline-block; }
+  #screen_container canvas { image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<div id="bar">Windows Phone 8.1 in the browser (v86) <span id="status">starting...</span></div>
+<div id="screen_container">
+  <div style="white-space: pre; font: 14px monospace; line-height: 14px"></div>
+  <canvas style="display: none"></canvas>
+</div>
+
+<script src="node_modules/v86/build/libv86.js"></script>
+<script>
+"use strict";
+const t0 = Date.now();
+const sec = () => Math.round((Date.now() - t0) / 1000);
+const status = document.getElementById("status");
+function log(msg) {
+  const line = "[" + sec() + "s] " + msg;
+  console.log(line);
+  status.textContent = line;
+  fetch("/log", { method: "POST", body: line }).catch(() => {});
+}
+
+const emulator = new V86({
+  wasm_path: "node_modules/v86/build/v86.wasm",
+  memory_size: 1024 * 1024 * 1024,
+  vga_memory_size: 32 * 1024 * 1024,
+  screen_container: document.getElementById("screen_container"),
+  bios: { url: "seabios.bin" },
+  vga_bios: { url: "vgabios.bin" },
+  hda: { url: "/disk.raw", async: true, size: 10737418240 },
+  acpi: true,
+  autostart: true,
+});
+
+emulator.add_listener("emulator-ready", () => log("emulator ready"));
+emulator.add_listener("download-error", (e) => log("download error: " + (e && e.file_name)));
+
+// Self-reporting: post a canvas screenshot every 20 s so progress can be checked headlessly.
+setInterval(() => {
+  const c = document.querySelector("#screen_container canvas");
+  if (c && c.width > 0) {
+    try {
+      fetch("/shot?name=t" + String(sec()).padStart(5, "0") + ".png", {
+        method: "POST", body: c.toDataURL("image/png"),
+      }).catch(() => {});
+      log("canvas " + c.width + "x" + c.height);
+    } catch (e) { log("shot error " + e); }
+  } else {
+    log("no graphical canvas yet (text mode or booting)");
+  }
+}, 20000);
+</script>
+</body>
+</html>
