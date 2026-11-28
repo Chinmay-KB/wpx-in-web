@@ -17,8 +17,8 @@ compiled to WebAssembly (v86 or QEMU-WASM), and show the phone shell on a canvas
 | Convert VHD to raw, read MBR/partitions/NTFS | done |
 | Boot natively in QEMU (BIOS, IDE, std VGA, TCG) | done: reaches the real Start screen |
 | Input (mouse/keyboard/touch) | blocked, see below |
-| Native boot with v86-like CPU features (single CPU, no SSSE3/SSE4/HPET) | in progress |
-| Bake first-run setup into the disk copy | in progress |
+| Native boot with v86-like CPU features (single CPU, no SSSE3/SSE4/HPET) | done: baked image boots to Start screen on 1 CPU |
+| Bake first-run setup into the disk copy | done (needs 2 CPUs for the first run only) |
 | Boot in a browser (v86 or QEMU-WASM) | not started |
 
 Plan A (current): **view-only** demo in the browser (OS boots, animates, renders).

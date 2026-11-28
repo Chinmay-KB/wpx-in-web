@@ -15,6 +15,14 @@
   real WP 8.1 Start screen after first-run setup (~7 min under TCG).
 - Renders at 1024x768 with the phone column on the left.
 
+## v86-compatibility test (native QEMU)
+- CPU flags: `-cpu Nehalem,-ssse3,-sse4.1,-sse4.2,-popcnt,-x2apic,-aes,-pclmulqdq,-xsave,-avx`,
+  `-machine pc,hpet=off`, 1024 MB, IDE disk, std VGA.
+- **First-run setup hangs with `-smp 1`** (frozen on the Data Sense OOBE page,
+  guest idle). The same setup completes with `-smp 2`.
+- Once baked, the image boots to the Start screen on `-smp 1` in under 4 min.
+  So: bake with 2 CPUs once, then run single-CPU (what v86 supports).
+
 ## Input
 - Drivers present: i8042prt, kbdclass, mouclass(wp), kbdhid, mouhid, hidusb,
   TchHID, vmbushid. No USB host stack (no hub/controller drivers).
