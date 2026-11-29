@@ -33,26 +33,6 @@ function text(status, body) {
   return withHeaders(new Response(body, { status }), { "Content-Type": TYPES.txt });
 }
 
-function streamParts(env, parts) {
-  let i = 0;
-  let reader = null;
-  return new ReadableStream({
-    async pull(controller) {
-      for (;;) {
-        if (!reader) {
-          if (i >= parts.length) return controller.close();
-          const obj = await env.BUCKET.get(parts[i++]);
-          if (!obj) return controller.error(new Error("missing part " + parts[i - 1]));
-          reader = obj.body.getReader();
-        }
-        const { done, value } = await reader.read();
-        if (done) { reader = null; continue; }
-        return controller.enqueue(value);
-      }
-    },
-    cancel() { if (reader) reader.cancel(); },
-  });
-}
 
 export default {
   async fetch(request, env) {
@@ -91,18 +71,6 @@ export default {
           "Cache-Control": "public, max-age=3600",
         },
       }));
-    }
-
-    // --- VM snapshot (streamed from parts; truncates on large bodies, kept for reference) ---
-    if (path === "/state.bin") {
-      const m = await env.BUCKET.get("state/manifest.json");
-      if (!m) return text(404, "no snapshot");
-      const { size, parts } = await m.json();
-      return withHeaders(
-        new Response(request.method === "HEAD" ? null : streamParts(env, parts), {
-          headers: { "Content-Type": TYPES.bin, "Content-Length": String(size), "Cache-Control": "public, max-age=3600" },
-        })
-      );
     }
 
     // --- disk chunks; missing chunks are zeros ---

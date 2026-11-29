@@ -1,0 +1,19 @@
+name: Deploy worker
+on:
+  push:
+    branches: [main]
+    paths: ["cloudflare/**", "wrangler.toml", ".github/workflows/deploy-worker.yml"]
+  workflow_dispatch:
+concurrency: deploy-worker
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy
+      - name: Smoke test
+        run: curl -fsS -o /dev/null -A "wpx-ci/1.0" https://wpx.chinmaykabi.com/
