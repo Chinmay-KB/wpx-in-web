@@ -4,8 +4,7 @@ Proof of concept: run **Windows Phone 8.1** in a web browser.
 
 Non-commercial, research/PoC only. No Microsoft images are stored in this repo.
 
-Live demo: https://wpx.chinmaykabi.com (view + scroll; tap support is built and verified locally, and goes live with
-the next snapshot upload, see status)
+Live demo: https://wpx.chinmaykabi.com (scroll and tap tiles; apps start but do not open yet, see limitations)
 
 ## How it works
 
@@ -29,7 +28,7 @@ the image only takes absolute input through its own Hyper-V drivers (`web/hyperv
 | Snapshot restore (gzip parts + DecompressionStream) | done (~10 s download, Start screen in seconds) |
 | Hosted on Cloudflare (Worker + R2) | done |
 | Scrolling the Start screen | works |
-| Tapping tiles (absolute touch via emulated VMBus + synthetic HID) | **works locally** (the tapped tile presses and its app process starts); live once the Hyper-V snapshot is uploaded |
+| Tapping tiles (absolute touch via emulated VMBus + synthetic HID) | **works**, live: the tapped tile presses and its app process starts |
 | Opening apps | **not working**: apps start, then the Start screen returns |
 | Frame rate | ~3 fps while dragging, ~4 fps while settling (about **2x** the stock v86), see below |
 
@@ -59,8 +58,10 @@ emulator uses. See the wiki's [Touch Input via Hyper-V](https://github.com/Chinm
 page for how it works and the driver checks that had to be patched in memory.
 
 **Apps.** Tapping a tile starts the app's process (for example `Calendar.exe`), but the app exits on its own with
-code 1 after about 13 s and the Start screen comes back. Not yet understood; slowness alone does not explain it
-(running the guest clock 4x slower does not help).
+code 1 after about 12 s of guest time and the Start screen comes back. It is not slowness: the app goes idle in its
+UI message loop right after a cross-process activation call (`Windows.UI.Xaml` -> `twinapi.appcore` -> COM) and waits
+for something the emulated phone never delivers, until its deadline passes. The Execution Manager also kills slow
+launches through its hang timer (`0x8004020E`). Details in the wiki's Touch Input page.
 
 **Corrections to earlier notes.** Earlier I treated an unchanging Start screen as "frozen". Measurement shows the guest
 is simply idle when nothing is happening, and it does respond to the mouse (scrolling works). Single-frame

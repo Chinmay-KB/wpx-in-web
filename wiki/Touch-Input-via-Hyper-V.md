@@ -86,6 +86,24 @@ This was checked with the process watcher (`EPROCESS` list walk):
 - **Whole-screen fractions:** a tap at canvas (130, 600) of 1024x768 starts `Calendar.exe`.
 - **480x800 scaling** (as `GraphicsDrivers\SoftGPU` suggested): the same tap started `KidZoneConfiguration`, the tile to the right.
 
+## Live
+
+The Hyper-V snapshot is on the live site (uploaded with `wrangler r2 object put`). Verified on
+https://wpx.chinmaykabi.com with real page mouse events: a drag scrolls the Start screen, and a tap on the Calendar
+tile starts `Calendar.exe` in the guest (process watcher over DevTools).
+
+## Why apps quit (findings so far)
+
+- **The Execution Manager kills slow launches.** `execmanserver.dll` (in `svchost`) runs a threadpool wait with a timeout. When it expires it files a WER hang report (`WerReportAddDump`, `WerReportSubmit`), then calls `TerminateProcess(app, 0x8004020E)`. This was found with a breakpoint on `ntdll!NtTerminateProcess` and an EBP stack walk.
+- **Calendar quits on its own.** With that kill patched out in memory, `Calendar.exe` still exits with code 1 after about 12 s of guest time. Calendar is a CoreCLR/XAML app.
+- **It is waiting, not computing.** Process-level CPU sampling shows it busy for about 20 s, then the guest 97-100% halted. Breakpoints on ntdll's wait syscalls, filtered to Calendar's CR3, show where it waits:
+  - the UI thread sits in its message loop (`minuser`), right after an ALPC/COM call from `Windows.UI.Xaml` through `twinapi.appcore`;
+  - the CLR worker threads wait on events.
+- **So the activation or first-frame handshake with the shell never completes.**
+- **Next steps:**
+  - identify the COM server that call goes to;
+  - identify what it waits for, likely a compositor or display callback that BasicDisplay/BasicRender never fires.
+
 ## Open problems
 
 - **Apps start, then quit on their own.**
