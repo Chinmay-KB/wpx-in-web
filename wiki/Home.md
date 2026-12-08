@@ -31,9 +31,9 @@ The idea started from a tweet showing iOS 4.1 running in a browser. This project
 8. [Touch Input via Hyper-V](Touch-Input-via-Hyper-V)
 9. [Input: Why Taps Did Not Work (PS/2 era)](Input-Why-Taps-Do-Not-Work)
 10. [Dead Ends and Corrections](Dead-Ends-and-Corrections)
-10. [Reproducing the Build](Reproducing-the-Build)
-11. [Open Problems and Next Steps](Open-Problems-and-Next-Steps)
-12. [Background: iOS 4.1 and Windows Phone 7.8](Background-iOS-and-WP7)
+11. [Reproducing the Build](Reproducing-the-Build)
+12. [Open Problems and Next Steps](Open-Problems-and-Next-Steps)
+13. [Background: iOS 4.1 and Windows Phone 7.8](Background-iOS-and-WP7)
 
 ## A note on the image
 
