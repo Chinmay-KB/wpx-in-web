@@ -16,3 +16,6 @@ __pycache__/
 node_modules/
 web/out/
 web/*.png
+
+# wrangler local state
+.wrangler/
