@@ -1,8 +1,11 @@
 """Compress the VM snapshot into gzip parts and upload them (plus a manifest) via the Worker.
 
-Usage: python upload_state.py BASE_URL TOKEN_FILE STATE_BIN
+Usage: python upload_state.py BASE_URL TOKEN_FILE STATE_BIN [HV_JSON]
+       python upload_state.py local:DIR - STATE_BIN [HV_JSON]   (write the parts to DIR for web/server.py WPX_STATE_DIR)
 The page downloads the parts in parallel and inflates them with DecompressionStream.
+HV_JSON is the Hyper-V device state saved next to the snapshot (served as state/hv.json).
 """
+import os
 import json
 import sys
 import urllib.request
@@ -12,6 +15,12 @@ PART = 64 * 1024 * 1024
 
 
 def put(base, token, key, data):
+    if base.startswith("local:"):
+        path = os.path.join(base[6:], key[len("state/"):])
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+        return
     req = urllib.request.Request(f"{base}/_u/{key}", data=data, method="PUT",
                                  headers={"x-upload-token": token, "Content-Type": "application/octet-stream",
                                           "User-Agent": "wpx-upload/1.0"})
@@ -21,7 +30,8 @@ def put(base, token, key, data):
 
 def main():
     base, tokfile, state = sys.argv[1:4]
-    token = open(tokfile).read().strip()
+    hvjson = sys.argv[4] if len(sys.argv) > 4 else None
+    token = "" if base.startswith("local:") else open(tokfile).read().strip()
     parts, total, ctotal = [], 0, 0
     with open(state, "rb") as f:
         i = 0
@@ -39,6 +49,9 @@ def main():
             print(key, len(raw), "->", len(gz), flush=True)
             i += 1
     manifest = {"size": total, "csize": ctotal, "partSize": PART, "parts": parts}
+    if hvjson:
+        put(base, token, "state/hv.json", open(hvjson, "rb").read())
+        manifest["hv"] = True
     put(base, token, "state/manifest.json", json.dumps(manifest).encode())
     print("manifest uploaded; total", total, "->", ctotal)
 

@@ -90,6 +90,7 @@
 </div>
 
 <script src="libv86.js"></script>
+<script src="hyperv.js"></script>
 <script>
 "use strict";
 const t0 = Date.now();
@@ -97,6 +98,11 @@ const sec = () => Math.round((Date.now() - t0) / 1000);
 const params = new URLSearchParams(location.search);
 const DEBUG = params.has("debug") || params.has("autosave") || location.hostname === "127.0.0.1";
 const loading = document.getElementById("loading");
+// ?hv=1 : Hyper-V mode (VMBus + synthetic HID touch). Needs the patched v86 build and a snapshot made with it.
+// ?hv=cpuid : only the CPUID/MSR/hypercall part ; ?hv=ssdt : only the ACPI VMBus device (for bisecting)
+// Without ?hv, Hyper-V mode follows the snapshot manifest ("hv": true) or is on for cold boots; ?hv=0 disables it.
+let HV = ["1", "cpuid", "ssdt"].includes(params.get("hv"));
+const HV_MODE = params.get("hv");
 const bar = document.getElementById("bar");
 
 function log(line) {
@@ -119,7 +125,8 @@ fit();
 async function downloadState() {
   const m = await fetch("/state/manifest.json");
   if (!m.ok) return null;
-  const { size, csize, partSize, parts } = await m.json();
+  const { size, csize, partSize, parts, hv } = await m.json();
+  if (!params.has("hv") && hv) HV = true;
   const out = new Uint8Array(size);
   let cloaded = 0, written = 0;
   // Each part is gzip-compressed; progress follows the compressed bytes that arrive.
@@ -151,10 +158,15 @@ async function downloadState() {
 async function main() {
   // Default: restore the saved VM state. ?cold=1 forces a cold boot; ?autosave=N implies one.
   const cold = params.get("cold") === "1" || params.has("autosave");
+  if (cold && !params.has("hv")) HV = true;
   let initial_state;
   if (!cold) {
     try {
       const buf = await downloadState();
+      if (HV) {
+        const r = await fetch("/state/hv.json");
+        if (r.ok) window.__hv_state = await r.json();
+      }
       if (buf) initial_state = { buffer: buf };
       else initial_state = { url: "/state.bin" };           // local dev fallback
     } catch (e) { log("snapshot download failed: " + e); }
@@ -176,6 +188,7 @@ async function main() {
   });
   window.emulator = emulator;
   emulator.add_listener("emulator-ready", () => log("emulator ready"));
+  if (HV) setup_hyperv(emulator, cold);
   emulator.add_listener("download-error", (e) => log("download error: " + (e && e.file_name)));
 
   // Hide the loading screen when the guest draws its first non-black frame.
@@ -209,6 +222,7 @@ async function main() {
         try {
           const state = await emulator.save_state();
           log("state size " + state.byteLength + " bytes; uploading");
+          if (window.hv) await fetch("/hvstate", { method: "POST", body: JSON.stringify(window.hv.get_state()) });
           await fetch("/state", { method: "POST", body: state });
           log("state saved");
         } catch (e) { log("save_state failed: " + e); }
@@ -228,6 +242,38 @@ async function main() {
     }, 20000);
   }
 }
+// ---------- Hyper-V: VMBus + synthetic HID, so taps land where you touch ----------
+function setup_hyperv(emulator, cold) {
+  const hv = new WpxHyperV.HyperV(emulator, { log: (l) => log("[hv] " + l), verbose: params.has("hvverbose"),
+    on_input_ready: () => { log("touch input ready"); emulator.mouse_set_status(false); } });
+  const hid = new WpxHyperV.SynthHid(1, { pipe_offer: !params.has("nopipe") });
+  hv.devices.push(hid);
+  window.hv = hv; window.hid = hid;
+  emulator.add_listener("emulator-ready", () => {
+    if (HV_MODE !== "ssdt") hv.install();
+    if (!cold && window.__hv_state) { hv.set_state(window.__hv_state); log("[hv] state restored"); }
+  });
+  if (cold && HV_MODE !== "cpuid") {
+    let done = false;
+    emulator.add_listener("ide-read-start", () => { if (!done) { done = true; hv.inject_ssdt(); hv.start_patching(); } });
+  }
+  // Pointer -> absolute synthetic mouse (Windows Phone turns it into touch).
+  const box = document.getElementById("screen_container");
+  let down = false;
+  const send = (e, buttons) => {
+    const c = box.querySelector("canvas");
+    if (!c || !hid.ready) return;
+    const r = c.getBoundingClientRect();
+    hid.send_mouse(hv, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, buttons);
+  };
+  box.addEventListener("pointerdown", (e) => { down = true; box.setPointerCapture(e.pointerId); send(e, 1); e.preventDefault(); });
+  box.addEventListener("pointermove", (e) => { if (down) send(e, 1); });
+  box.addEventListener("pointerup", (e) => { down = false; send(e, 0); });
+  box.addEventListener("pointercancel", (e) => { down = false; send(e, 0); });
+  box.style.touchAction = "none";
+  return hv;
+}
+
 main();
 </script>
 </body>

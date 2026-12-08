@@ -1,0 +1,269 @@
+diff --git a/src/browser/starter.js b/src/browser/starter.js
+index d65bd6ca..46850749 100644
+--- a/src/browser/starter.js
++++ b/src/browser/starter.js
+@@ -71,6 +71,12 @@ export function V86(options)
+         "get_rand_int": function() { return get_rand_int(); },
+         "stop_idling": function() { return cpu.stop_idling(); },
+ 
++        // wpx: Hyper-V hooks, handled by an object the page installs as cpu.hv_handler
++        "hv_rdmsr": function(index) { return cpu.hv_handler ? cpu.hv_handler.rdmsr(index >>> 0) | 0 : 0; },
++        "hv_rdmsr_high": function() { return cpu.hv_handler ? cpu.hv_handler.rdmsr_high() | 0 : 0; },
++        "hv_wrmsr": function(index, low, high) { cpu.hv_handler && cpu.hv_handler.wrmsr(index >>> 0, low >>> 0, high >>> 0); },
++        "hv_hypercall": function() { cpu.hv_handler && cpu.hv_handler.hypercall(); },
++
+         "io_port_read8": function(addr) { return cpu.io.port_read8(addr); },
+         "io_port_read16": function(addr) { return cpu.io.port_read16(addr); },
+         "io_port_read32": function(addr) { return cpu.io.port_read32(addr); },
+@@ -713,6 +719,7 @@ V86.prototype.zstd_decompress_worker = async function(decompressed_size, src)
+                     const env = Object.fromEntries([
+                         "cpu_exception_hook", "run_hardware_timers",
+                         "cpu_event_halt", "microtick", "get_rand_int", "stop_idling",
++                        "hv_rdmsr", "hv_rdmsr_high", "hv_wrmsr", "hv_hypercall",
+                         "io_port_read8", "io_port_read16", "io_port_read32",
+                         "io_port_write8", "io_port_write16", "io_port_write32",
+                         "mmap_read8", "mmap_read32",
+diff --git a/src/rust/cpu/apic.rs b/src/rust/cpu/apic.rs
+index b2df5677..e499b43a 100644
+--- a/src/rust/cpu/apic.rs
++++ b/src/rust/cpu/apic.rs
+@@ -609,6 +609,9 @@ fn highest_isr(apic: &mut Apic) -> Option<u8> {
+ 
+ pub fn acknowledge_irq() -> Option<u8> { acknowledge_irq_internal(&mut get_apic()) }
+ 
++// wpx: vectors injected with Hyper-V SynIC auto-EOI: acknowledged without setting ISR
++pub static mut AUTO_EOI: [u32; 8] = [0; 8];
++
+ fn acknowledge_irq_internal(apic: &mut Apic) -> Option<u8> {
+     let highest_irr = match highest_irr(apic) {
+         None => return None,
+@@ -636,7 +639,13 @@ fn acknowledge_irq_internal(apic: &mut Apic) -> Option<u8> {
+     }
+ 
+     register_clear_bit(&mut apic.irr, highest_irr);
+-    register_set_bit(&mut apic.isr, highest_irr);
++    let auto_eoi = unsafe { register_get_bit(&*&raw const AUTO_EOI, highest_irr) };
++    if auto_eoi {
++        unsafe { register_clear_bit(&mut *&raw mut AUTO_EOI, highest_irr) };
++    }
++    else {
++        register_set_bit(&mut apic.isr, highest_irr);
++    }
+ 
+     if APIC_LOG_VERBOSE {
+         dbg_log!("Calling vector {:x}", highest_irr);
+diff --git a/src/rust/cpu/cpu.rs b/src/rust/cpu/cpu.rs
+index f57bdc10..41e9a96a 100644
+--- a/src/rust/cpu/cpu.rs
++++ b/src/rust/cpu/cpu.rs
+@@ -41,6 +41,11 @@ pub mod js {
+         pub fn cpu_event_halt();
+         pub fn stop_idling();
+ 
++        pub fn hv_rdmsr(index: i32) -> i32;
++        pub fn hv_rdmsr_high() -> i32;
++        pub fn hv_wrmsr(index: i32, low: i32, high: i32);
++        pub fn hv_hypercall();
++
+         pub fn io_port_read8(port: i32) -> i32;
+         pub fn io_port_read16(port: i32) -> i32;
+         pub fn io_port_read32(port: i32) -> i32;
+@@ -297,6 +302,22 @@ pub const TSC_RATE: f64 = 1_000_000.0;
+ 
+ pub static mut cpuid_level: u32 = 0x16;
+ 
++// wpx: minimal Hyper-V emulation (CPUID leaves in Rust, MSRs and hypercalls forwarded to JS)
++pub static mut hyperv_enabled: bool = false;
++
++// wpx: block-entry tracer for a guest virtual address range (debugging)
++pub static mut trace_lo: u32 = 0;
++pub static mut trace_hi: u32 = 0;
++pub static mut trace_pos: u32 = 0;
++pub static mut trace_buf: [u32; 1 << 18] = [0; 1 << 18];
++// wpx: log of CPU exceptions other than #PF: (vector | cpl << 8, eip)
++pub static mut exc_pos: u32 = 0;
++pub static mut bp_hits: u32 = 0;
++pub static mut bp_buf: [u32; 128] = [0; 128];
++pub static mut exc_buf: [u32; 2048] = [0; 2048];
++pub static mut hyperv_features: [u32; 4] = [0; 4]; // CPUID 0x40000003 eax, ebx, ecx, edx
++pub static mut hyperv_recommendations: u32 = 0; // CPUID 0x40000004 eax
++
+ pub static mut jit_block_boundary: bool = false;
+ 
+ const TSC_ENABLE_IMPRECISE_BROWSER_WORKAROUND: bool = true;
+@@ -806,6 +827,12 @@ pub unsafe fn call_interrupt_vector(
+     is_software_int: bool,
+     error_code: Option<i32>,
+ ) {
++    if !is_software_int && interrupt_nr < 32 && interrupt_nr != 14 && *protected_mode {
++        let k = (exc_pos & 1023) as usize;
++        exc_buf[2 * k] = interrupt_nr as u32 | (*cpl as u32) << 8 | (error_code.unwrap_or(0) as u32 & 0xFFFF) << 16;
++        exc_buf[2 * k + 1] = *instruction_pointer as u32;
++        exc_pos = exc_pos.wrapping_add(1);
++    }
+     if *protected_mode {
+         if vm86_mode() && *cr.offset(4) & CR4_VME != 0 {
+             panic!("Unimplemented: VME");
+@@ -3137,7 +3164,23 @@ pub unsafe fn cycle_internal() {
+     let initial_eip = *instruction_pointer;
+     let initial_state_flags = *state_flags;
+ 
+-    match tlb_code[(initial_eip as u32 >> 12) as usize] {
++    let traced = (initial_eip as u32).wrapping_sub(trace_lo) < trace_hi.wrapping_sub(trace_lo);
++    if traced {
++        trace_buf[(trace_pos & ((1 << 18) - 1)) as usize] = initial_eip as u32;
++        trace_pos = trace_pos.wrapping_add(1);
++        if trace_hi.wrapping_sub(trace_lo) == 1 && bp_hits < 16 {
++            // single-address breakpoint: capture esp and the first 6 stack arguments
++            let esp = read_reg32(ESP);
++            let k = (bp_hits * 8) as usize;
++            bp_buf[k] = esp as u32;
++            for i in 0..7 {
++                bp_buf[k + 1 + i] = match safe_read32s(esp + 4 * i as i32) { Ok(v) => v as u32, Err(()) => 0xDEADDEAD };
++            }
++            bp_hits += 1;
++        }
++    }
++
++    match if traced { None } else { tlb_code[(initial_eip as u32 >> 12) as usize] } {
+         None => {},
+         Some(c) => {
+             let c = c.as_ref();
+@@ -4817,3 +4860,43 @@ pub unsafe fn reset_cpu() {
+ 
+ #[no_mangle]
+ pub unsafe fn set_cpuid_level(level: u32) { cpuid_level = level }
++
++#[no_mangle]
++pub unsafe fn set_hyperv(enabled: bool, f0: u32, f1: u32, f2: u32, f3: u32, recommendations: u32) {
++    hyperv_enabled = enabled;
++    hyperv_features = [f0, f1, f2, f3];
++    hyperv_recommendations = recommendations;
++}
++
++#[no_mangle]
++pub unsafe fn set_trace_range(lo: u32, hi: u32) { trace_lo = lo; trace_hi = hi; trace_pos = 0; }
++#[no_mangle]
++pub unsafe fn get_trace_buf() -> u32 { &raw const trace_buf as u32 }
++#[no_mangle]
++pub unsafe fn get_trace_pos() -> u32 { trace_pos }
++#[no_mangle]
++pub unsafe fn get_exc_buf() -> u32 { &raw const exc_buf as u32 }
++#[no_mangle]
++pub unsafe fn get_exc_pos() -> u32 { exc_pos }
++#[no_mangle]
++pub unsafe fn get_bp_buf() -> u32 { &raw const bp_buf as u32 }
++#[no_mangle]
++pub unsafe fn get_bp_hits() -> u32 { bp_hits }
++
++#[no_mangle]
++pub unsafe fn apic_mmio_read(offset: u32) -> u32 { apic::read32(offset) }
++#[no_mangle]
++pub unsafe fn apic_mmio_write(offset: u32, value: u32) {
++    apic::write32(offset, value);
++    handle_irqs();
++}
++
++#[no_mangle]
++pub unsafe fn apic_inject(vector: u8, auto_eoi: bool) {
++    // Fixed-mode, edge-triggered interrupt delivered straight to the local APIC (Hyper-V SynIC SINT).
++    if auto_eoi {
++        apic::AUTO_EOI[(vector >> 5) as usize] |= 1 << (vector & 31);
++    }
++    apic::route(&mut apic::get_apic(), vector, 0, false, 0, 0);
++    handle_irqs();
++}
+diff --git a/src/rust/cpu/instructions_0f.rs b/src/rust/cpu/instructions_0f.rs
+index f4758724..8d6cecae 100644
+--- a/src/rust/cpu/instructions_0f.rs
++++ b/src/rust/cpu/instructions_0f.rs
+@@ -193,9 +193,16 @@ pub unsafe fn instr16_0F00_5_reg(r: i32) {
+ pub unsafe fn instr32_0F00_5_reg(r: i32) { instr16_0F00_5_reg(r) }
+ 
+ #[no_mangle]
+-pub unsafe fn instr16_0F01_0_reg(_r: i32) { trigger_ud(); }
++pub unsafe fn instr16_0F01_0_reg(r: i32) { instr32_0F01_0_reg(r) }
+ #[no_mangle]
+-pub unsafe fn instr32_0F01_0_reg(_r: i32) { trigger_ud(); }
++pub unsafe fn instr32_0F01_0_reg(r: i32) {
++    if r == 1 && hyperv_enabled && *cpl == 0 {
++        // vmcall: Hyper-V hypercall, handled in JS (reads/writes guest registers directly)
++        js::hv_hypercall();
++        return;
++    }
++    trigger_ud();
++}
+ 
+ unsafe fn sgdt(addr: i32, mask: i32) {
+     return_on_pagefault!(writable_or_pagefault(addr, 6));
+@@ -1195,6 +1202,11 @@ pub unsafe fn instr_0F30() {
+         dbg_log!("wrmsr ecx={:x} data={:x}:{:x}", index, high, low);
+     }
+ 
++    if hyperv_enabled && (index as u32) >= 0x40000000 && (index as u32) < 0x40000100 {
++        js::hv_wrmsr(index, low, high);
++        return;
++    }
++
+     match index {
+         MSR_EFER => {
+             let value = (high as u64) << 32 | (low as u32) as u64;
+@@ -1298,6 +1310,14 @@ pub unsafe fn instr_0F32() {
+     let mut low = 0;
+     let mut high = 0;
+ 
++    if hyperv_enabled && (index as u32) >= 0x40000000 && (index as u32) < 0x40000100 {
++        low = js::hv_rdmsr(index);
++        high = js::hv_rdmsr_high();
++        write_reg32(EAX, low);
++        write_reg32(EDX, high);
++        return;
++    }
++
+     match index {
+         MSR_EFER => {
+             let val = *efer;
+@@ -3281,7 +3301,7 @@ pub unsafe fn instr_0FA2() {
+             ebx = 1 << 16 | 8 << 8; // cpu count, clflush size
+             ecx = 1 << 0 | 1 << 23 | 1 << 30; // sse3, popcnt, rdrand
+             let vme = 0 << 1;
+-            if config::VMWARE_HYPERVISOR_PORT {
++            if config::VMWARE_HYPERVISOR_PORT || hyperv_enabled {
+                 ecx |= 1 << 31
+             }; // hypervisor
+             edx = (if true /* have fpu */ { 1 } else { 0 }) |      // fpu
+@@ -3360,6 +3380,34 @@ pub unsafe fn instr_0FA2() {
+                 1 << 23 | 1 << 24; // mmx, fxsr
+         },
+ 
++        0x40000000 if hyperv_enabled => {
++            eax = 0x40000006u32 as i32; // max leaf
++            ebx = 0x7263694D; // "Micr"
++            ecx = 0x666F736F; // "osof"
++            edx = 0x76482074; // "t Hv"
++        },
++        0x40000001 if hyperv_enabled => {
++            eax = 0x31237648; // "Hv#1"
++        },
++        0x40000002 if hyperv_enabled => {
++            eax = 9600; // build
++            ebx = 6 << 16 | 3; // version 6.3
++        },
++        0x40000003 if hyperv_enabled => {
++            eax = hyperv_features[0] as i32;
++            ebx = hyperv_features[1] as i32;
++            ecx = hyperv_features[2] as i32;
++            edx = hyperv_features[3] as i32;
++        },
++        0x40000004 if hyperv_enabled => {
++            eax = hyperv_recommendations as i32;
++            ebx = -1; // spinlock retries: never notify
++        },
++        0x40000005 if hyperv_enabled => {
++            eax = 1; // max virtual processors
++            ebx = 1; // max logical processors
++        },
++        0x40000006 if hyperv_enabled => {},
+         0x40000000 => {
+             // hypervisor
+             if config::VMWARE_HYPERVISOR_PORT {

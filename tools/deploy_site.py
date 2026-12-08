@@ -8,9 +8,10 @@ import sys
 import urllib.request
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "web")
-BUILD = os.path.join(ROOT, "node_modules", "v86", "build")
+BUILD = os.path.join(ROOT, "vendor", "v86")   # patched v86 (Hyper-V hooks), see v86-patches/
 FILES = {
     "index.html": os.path.join(ROOT, "index.html"),
+    "hyperv.js": os.path.join(ROOT, "hyperv.js"),
     "libv86.js": os.path.join(BUILD, "libv86.js"),
     "v86.wasm": os.path.join(BUILD, "v86.wasm"),
     "seabios.bin": os.path.join(ROOT, "seabios.bin"),

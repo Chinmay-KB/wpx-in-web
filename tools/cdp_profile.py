@@ -36,7 +36,7 @@ ap.add_argument("--edge", default=r"C:\Program Files (x86)\Microsoft\Edge\Applic
 args = ap.parse_args()
 os.makedirs(args.out, exist_ok=True)
 
-profile_dir = tempfile.mkdtemp(prefix="wpx-edge-")
+profile_dir = tempfile.mkdtemp(prefix="wpx-edge-", dir=os.environ.get("WPX_PROFILE_DIR") or None)
 cmd = [args.edge, f"--remote-debugging-port={args.port}", f"--user-data-dir={profile_dir}",
        "--no-first-run", "--no-default-browser-check", "--window-size=1280,1000",
        "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "about:blank"]
@@ -350,3 +350,9 @@ finally:
     except Exception:
         pass
     proc.terminate()
+    try:
+        proc.wait(timeout=15)
+    except Exception:
+        pass
+    import shutil
+    shutil.rmtree(profile_dir, ignore_errors=True)

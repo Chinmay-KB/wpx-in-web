@@ -5,6 +5,7 @@
 //   disk/disk-<start>-<end>.img       fixed-size disk chunks; missing chunks are all zeros
 //   state/manifest.json               {"size": N, "parts": ["state/part-000", ...]}
 //   state/part-NNN                    snapshot split into parts (Worker upload limit)
+//   state/hv.json                     Hyper-V (VMBus/synthetic HID) device state saved with the snapshot
 //
 // Temporary upload route (only while UPLOAD_TOKEN is bound):
 //   PUT /_u/<key>   header x-upload-token: <token>
@@ -60,7 +61,7 @@ export default {
     if (path === "/robots.txt") return text(200, "User-agent: *\nDisallow: /\n");
 
     // --- VM snapshot parts, served as plain files (the page assembles them) ---
-    const sm = path.match(/^\/state\/(manifest\.json|part-\d{3}(?:\.gz)?)$/);
+    const sm = path.match(/^\/state\/(manifest\.json|hv\.json|part-\d{3}(?:\.gz)?)$/);
     if (sm) {
       const obj = await env.BUCKET.get("state/" + sm[1]);
       if (!obj) return text(404, "not found");

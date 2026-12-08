@@ -6,7 +6,11 @@
 - POST /log              appends text to the log file.
 
 Env: WPX_DISK (path to raw disk image), WPX_OUT (output dir for shots/logs), PORT.
+     WPX_UPSTREAM (e.g. https://wpx.chinmaykabi.com): without WPX_DISK, fetch /disk/* and /state/* from the
+       live site and cache them under WPX_CACHE (default OUT/cache). WPX_STATE_DIR: serve /state/* from here first.
+     WPX_V86_BUILD: directory with libv86.js, libv86-debug.js and v86.wasm (default: the npm package build).
 """
+import urllib.request
 import base64
 import os
 import re
@@ -18,11 +22,31 @@ DISK = os.environ.get("WPX_DISK", "")
 OUT = os.environ.get("WPX_OUT", os.path.join(HERE, "out"))
 PORT = int(os.environ.get("PORT", "8000"))
 os.makedirs(OUT, exist_ok=True)
-V86_BUILD = os.path.join(HERE, "node_modules", "v86", "build")
+# Default: the patched v86 build vendored in web/vendor/v86 (Hyper-V hooks; see v86-patches/).
+V86_BUILD = os.environ.get("WPX_V86_BUILD") or os.path.join(HERE, "vendor", "v86")
 ALIASES = {  # the deployed site serves these at the root
     "/libv86.js": os.path.join(V86_BUILD, "libv86.js"),
+    "/libv86-debug.js": os.path.join(V86_BUILD, "libv86-debug.js"),
     "/v86.wasm": os.path.join(V86_BUILD, "v86.wasm"),
 }
+UPSTREAM = os.environ.get("WPX_UPSTREAM", "").rstrip("/")
+CACHE = os.environ.get("WPX_CACHE") or os.path.join(OUT, "cache")
+STATE_DIR = os.environ.get("WPX_STATE_DIR", "")
+
+
+def upstream_get(path):
+    """Fetch a /disk/ or /state/ file from the live site once, then serve it from the local cache."""
+    local = os.path.join(CACHE, path.lstrip("/").replace("/", os.sep))
+    if not os.path.exists(local):
+        req = urllib.request.Request(UPSTREAM + path, headers={"User-Agent": "wpx-dev-server/1.0"})
+        with urllib.request.urlopen(req, timeout=120) as r:
+            data = r.read()
+        os.makedirs(os.path.dirname(local), exist_ok=True)
+        with open(local + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(local + ".tmp", local)
+    with open(local, "rb") as f:
+        return f.read()
 
 
 class H(SimpleHTTPRequestHandler):
@@ -85,6 +109,20 @@ class H(SimpleHTTPRequestHandler):
             return self._disk(False, os.path.join(OUT, "state.bin"))
         if p in ALIASES:
             return self._disk(False, ALIASES[p])
+        if STATE_DIR and p.startswith("/state/") and os.path.exists(os.path.join(STATE_DIR, p[7:])):
+            return self._disk(False, os.path.join(STATE_DIR, p[7:]))
+        if UPSTREAM and not DISK and (p.startswith("/disk/") or p.startswith("/state/")):
+            try:
+                data = upstream_get(p)
+            except Exception as e:
+                self.send_error(502, str(e))
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json" if p.endswith(".json") else "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         m = re.match(r"^/disk/disk-(\d+)-(\d+)\.img$", p)
         if m:  # same URLs the Cloudflare Worker serves; slice the raw image
             a, b = int(m.group(1)), int(m.group(2))
@@ -117,6 +155,9 @@ class H(SimpleHTTPRequestHandler):
         elif path == "/state":
             with open(os.path.join(OUT, "state.bin"), "wb") as f:
                 f.write(body)
+        elif path == "/hvstate":
+            with open(os.path.join(OUT, "hv.json"), "wb") as f:
+                f.write(body)
         elif path == "/log":
             with open(os.path.join(OUT, "page.log"), "ab") as f:
                 f.write(body + b"\n")
@@ -125,6 +166,6 @@ class H(SimpleHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    if not DISK or not os.path.exists(DISK):
+    if (not DISK or not os.path.exists(DISK)) and not UPSTREAM:
         print("warning: WPX_DISK not set or missing; /disk.raw will fail", file=sys.stderr)
     ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

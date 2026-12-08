@@ -2,7 +2,7 @@
 on:
   push:
     branches: [main]
-    paths: ["web/index.html", "web/package*.json", "web/*.bin", "tools/deploy_site.py", ".github/workflows/deploy-site.yml"]
+    paths: ["web/index.html", "web/hyperv.js", "web/vendor/**", "web/package*.json", "web/*.bin", "tools/deploy_site.py", ".github/workflows/deploy-site.yml"]
   workflow_dispatch:
 concurrency: deploy-site
 jobs:
