@@ -268,11 +268,10 @@ function setup_hyperv(emulator, cold) {
   const send = (e, buttons) => {
     const c = box.querySelector("canvas");
     if (!c || !hid.ready) return;
-    // VMBusHID scales absolute input to the phone screen (GraphicsDrivers\SoftGPU = 480x800), which sits at the
-    // canvas's top-left whatever the framebuffer size is.
+    // Absolute coordinates are fractions of the whole guest screen (verified: a tap at canvas x=130 of 1024
+    // opens the left-column tile; scaling to 480x800 instead opened the tile to its right).
     const r = c.getBoundingClientRect();
-    const px = (e.clientX - r.left) * c.width / r.width, py = (e.clientY - r.top) * c.height / r.height;
-    hid.send_mouse(hv, px / 480, py / 800, buttons);
+    hid.send_mouse(hv, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, buttons);
   };
   box.addEventListener("pointerdown", (e) => { down = true; box.setPointerCapture(e.pointerId); send(e, 1); e.preventDefault(); });
   box.addEventListener("pointermove", (e) => { if (down) send(e, 1); });

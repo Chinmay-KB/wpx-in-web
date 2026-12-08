@@ -52,8 +52,9 @@ Measure with `tools/cdp_profile.py`.
 emulator uses. See the wiki's [Touch Input via Hyper-V](https://github.com/Chinmay-KB/wpx-in-web/wiki/Touch-Input-via-Hyper-V)
 page for how it works and the driver checks that had to be patched in memory.
 
-**Apps.** Tapping a tile starts the app (press, then the launch animation), but the screen stays black and the Start
-screen comes back. Not yet understood; slowness alone does not explain it (running the guest clock 4x slower does not help).
+**Apps.** Tapping a tile starts the app's process (for example `Calendar.exe`), but the app exits on its own with
+code 1 after about 13 s and the Start screen comes back. Not yet understood; slowness alone does not explain it
+(running the guest clock 4x slower does not help).
 
 **Corrections to earlier notes.** Earlier I treated an unchanging Start screen as "frozen". Measurement shows the guest
 is simply idle when nothing is happening, and it does respond to the mouse (scrolling works). Single-frame

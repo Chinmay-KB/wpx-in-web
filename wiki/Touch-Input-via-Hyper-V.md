@@ -79,12 +79,19 @@ All runs were headless Edge driven over the DevTools protocol (`tools/cdp_run.py
 
 ## Coordinates
 
-`VMBusHID` scales absolute input to `GraphicsDrivers\SoftGPU` (480x800), the phone screen that sits at the framebuffer's top-left. The page therefore sends `canvas_x / 480`, `canvas_y / 800`.
+The page sends fractions of the whole guest screen (`canvas_x / canvas_width`, `canvas_y / canvas_height`).
+
+This was checked with the process watcher (`EPROCESS` list walk):
+
+- **Whole-screen fractions:** a tap at canvas (130, 600) of 1024x768 starts `Calendar.exe`.
+- **480x800 scaling** (as `GraphicsDrivers\SoftGPU` suggested): the same tap started `KidZoneConfiguration`, the tile to the right.
 
 ## Open problems
 
-- **Apps launch but are closed.** After the turnstile the screen stays black, then the Start screen returns, for Calendar, Phone and others.
-  - Guest time dilation (`?timescale=0.25`) shortens the wait but does not fix it.
-  - A 480x800 framebuffer (a VGA BIOS offering only 480x800 32-bpp modes) makes the shell draw nothing, with or without Hyper-V.
-  - The cause is still unknown.
+- **Apps start, then quit on their own.**
+  - The process watcher shows the tapped app's process starting (for example `Calendar.exe`), then exiting by itself with code 1 after about 13 s.
+  - The shell then replaces its Start host: `starthost.exe` exits with `0x8004020E` and a new one starts.
+  - Input and app activation therefore work; something inside the app makes it give up.
+  - Guest time dilation (`?timescale=0.25`) does not change this.
+  - A 480x800 framebuffer (a VGA BIOS offering only 480x800 modes at 15 bpp and up) makes the shell draw nothing, with or without Hyper-V.
 - **Hardware buttons** (Back, Start, Search, Power) are not wired up. A second synthetic HID device with consumer-control usages is the obvious route.
