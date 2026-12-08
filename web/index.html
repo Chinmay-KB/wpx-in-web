@@ -180,7 +180,7 @@ async function main() {
     vga_memory_size: 32 * 1024 * 1024,
     screen_container: document.getElementById("screen_container"),
     bios: { url: "seabios.bin" },
-    vga_bios: { url: "vgabios.bin" },
+    vga_bios: { url: params.get("vgabios") === "480x800" ? "vgabios-480x800.bin" : "vgabios.bin" },
     // Disk is fetched lazily as 256 KiB parts: /disk/disk-<start>-<end>.img
     hda: { url: "/disk/disk.img", async: true, size: 10737418240, fixed_chunk_size: 262144, use_parts: true },
     acpi: true,
@@ -188,6 +188,11 @@ async function main() {
   });
   window.emulator = emulator;
   emulator.add_listener("emulator-ready", () => log("emulator ready"));
+  // ?timescale=0.3 : run the guest's clocks at 0.3x real time (time dilation; see v86-patches)
+  const timescale = parseFloat(params.get("timescale") || "1");
+  if (timescale !== 1 && emulator.set_time_scale) emulator.add_listener("emulator-ready", () => {
+    emulator.set_time_scale(timescale); log("time scale " + timescale);
+  });
   if (HV) setup_hyperv(emulator, cold);
   emulator.add_listener("download-error", (e) => log("download error: " + (e && e.file_name)));
 
@@ -263,8 +268,11 @@ function setup_hyperv(emulator, cold) {
   const send = (e, buttons) => {
     const c = box.querySelector("canvas");
     if (!c || !hid.ready) return;
+    // VMBusHID scales absolute input to the phone screen (GraphicsDrivers\SoftGPU = 480x800), which sits at the
+    // canvas's top-left whatever the framebuffer size is.
     const r = c.getBoundingClientRect();
-    hid.send_mouse(hv, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, buttons);
+    const px = (e.clientX - r.left) * c.width / r.width, py = (e.clientY - r.top) * c.height / r.height;
+    hid.send_mouse(hv, px / 480, py / 800, buttons);
   };
   box.addEventListener("pointerdown", (e) => { down = true; box.setPointerCapture(e.pointerId); send(e, 1); e.preventDefault(); });
   box.addEventListener("pointermove", (e) => { if (down) send(e, 1); });

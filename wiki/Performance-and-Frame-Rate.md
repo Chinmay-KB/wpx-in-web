@@ -1,6 +1,30 @@
 # Performance and Frame Rate
 
-The demo runs at about **1.3-1.6 screen updates per second while scrolling** and about 2 per second while the scroll settles. This page records what was measured, what the cause is, and the options for making it faster. Nothing on this page has been implemented yet.
+This page records what was measured, what the cause is, and the options for making it faster.
+
+## Update: inline SIMD is implemented (option A)
+
+`v86-patches/0002-jit-inline-wasm-simd-for-sse.patch` makes the JIT emit WebAssembly SIMD (v128) for the hot packed SSE
+instructions instead of one helper call each: mulps/addps/subps/divps/minps/maxps/cmpps, cvtps2dq/cvtdq2ps,
+and/or/andn/xor, integer add/sub/mul/compare, unpacks, shufps and the shift-by-immediate forms.
+
+- **Correctness:** a verify build ran inline code and the original helper side by side on real guest data during a
+  drag: 1,260,864,388 executions over 41 opcode variants, **0 mismatches**. Snapshot restore renders identically.
+- **Speed** (same machine and snapshot, headless Edge, interleaved runs, 9 phases each, `tools/cdp_profile.py`):
+
+| Phase | stock v86 (npm) | patched | gain |
+|---|---|---|---|
+| dragging | 0.41 fps, 27.9 M instr/s | **1.49 fps**, 97.9 M instr/s | 3.6x |
+| settling | 0.94 fps, 63.4 M instr/s | **2.39 fps**, 154.9 M instr/s | 2.5x |
+
+  The pre-SIMD fork built with the same toolchain measured like stock v86, so the gain is the SIMD change.
+  `wasm-opt -O2` on top did not help (2.17 fps settling).
+- After the change none of the old SSE helpers appear in the profile; the largest item while dragging is now
+  *idle*: the guest halts 30-50% of the time during a drag (also with stock v86 and with PS/2 input).
+- **Tried and rejected:** running the guest clock faster than real time (`?timescale=2/3`) lowers fps further, so the
+  drag idling is not a timer wait that can be shortened that way.
+
+The text below is the original analysis.
 
 Constraint: speed-ups must not change what the phone shows. Disabling live tiles, animations or transparency in the guest is **not** an option.
 

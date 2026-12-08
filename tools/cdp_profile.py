@@ -39,7 +39,7 @@ os.makedirs(args.out, exist_ok=True)
 profile_dir = tempfile.mkdtemp(prefix="wpx-edge-", dir=os.environ.get("WPX_PROFILE_DIR") or None)
 cmd = [args.edge, f"--remote-debugging-port={args.port}", f"--user-data-dir={profile_dir}",
        "--no-first-run", "--no-default-browser-check", "--window-size=1280,1000",
-       "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "about:blank"]
+       "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-features=CalculateNativeWinOcclusion", "about:blank"]
 if not args.headed:
     cmd.insert(1, "--headless=new")
 proc = subprocess.Popen(cmd)
@@ -139,7 +139,7 @@ try:
     ev(r"""(() => {
       const v = window.emulator.v86, cpu = v.cpu, ps2 = cpu.devices.ps2;
       const c = document.querySelector('#screen_container canvas'), ctx = c.getContext('2d');
-      window.__s = { frames: 0, busy: 0, ticks: 0, packets: 0, sampling: false, eips: [] };
+      window.__s = { frames: 0, busy: 0, ticks: 0, packets: 0, sampling: false, eips: [], ins: 0, lastIns: window.emulator.get_instruction_counter() >>> 0 };
       const S = window.__s;
       const put = ctx.putImageData.bind(ctx);
       ctx.putImageData = function () { S.frames++; return put.apply(null, arguments); };
@@ -148,6 +148,7 @@ try:
         const a = performance.now();
         tick();
         S.busy += performance.now() - a; S.ticks++;
+        { const c = window.emulator.get_instruction_counter() >>> 0; S.ins += (c - S.lastIns) >>> 0; S.lastIns = c; }
         if (S.sampling && S.eips.length < 200000) S.eips.push(cpu.instruction_pointer[0] >>> 0, cpu.cpl[0]);
       };
       const pkt = ps2.send_mouse_packet.bind(ps2);
@@ -172,7 +173,7 @@ try:
       window.__rd = (va, n) => { const out = []; for (let i = 0; i < n; i++) { const pa = window.__pa(va + i); if (pa < 0 || pa >= m().length) return null; out.push(m()[pa]); } return out; };
       window.__hash = (va) => { const b = window.__rd(va, 4096); if (!b) return null; let h = 2166136261; for (const x of b) h = Math.imul(h ^ x, 16777619); return h >>> 0; };
       window.__snap = () => ({ f: S.frames, b: S.busy, t: S.ticks, p: S.packets, q: ps2.mouse_buffer.length,
-                               i: window.emulator.get_instruction_counter(), now: performance.now() });
+                               i: S.ins, now: performance.now() });
     })()""")
 
     rect = ev("(() => { const r = document.getElementById('phone').getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()")
@@ -226,12 +227,12 @@ try:
             prof = call("Profiler.stop")["profile"]
             ev("window.__s.sampling = false")
         dt = (b["now"] - a["now"]) / 1000
-        row = dict(label=label, mips=((b["i"] - a["i"]) % 2**32) / dt / 1e6, fps=(b["f"] - a["f"]) / dt,
+        row = dict(label=label, mips=(b["i"] - a["i"]) / dt / 1e6, fps=(b["f"] - a["f"]) / dt,
                    duty=(b["b"] - a["b"]) / 1000 / dt, ticks=(b["t"] - a["t"]) / dt,
                    packets=(b["p"] - a["p"]) / dt, queue=b["q"])
         results.append(row)
         print(f"{label:<14} {row['mips']:6.1f} M ins/s  {row['fps']:4.1f} fps  duty {row['duty']*100:4.0f}%  "
-              f"{row['ticks']:5.0f} slices/s  {row['packets']:5.1f} mouse pkts/s  queue {row['queue']}", flush=True)
+              f"{row['ticks']:5.0f} slices/s  {row['packets']:5.1f} mouse pkts/s  queue {row['queue']}  vis {ev('document.visibilityState')}", flush=True)
         return prof
 
     if args.warmup:

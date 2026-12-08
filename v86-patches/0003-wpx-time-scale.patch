@@ -1,0 +1,52 @@
+diff --git a/src/browser/starter.js b/src/browser/starter.js
+index 46850749..4c63db05 100644
+--- a/src/browser/starter.js
++++ b/src/browser/starter.js
+@@ -67,7 +67,7 @@ export function V86(options)
+         "run_hardware_timers": function(a, t) { return cpu.run_hardware_timers(a, t); },
+         "cpu_event_halt": () => { this.emulator_bus.send("cpu-event-halt"); },
+         "abort": function() { dbg_assert(false); },
+-        "microtick": v86.microtick,
++        "microtick": () => v86.microtick(),
+         "get_rand_int": function() { return get_rand_int(); },
+         "stop_idling": function() { return cpu.stop_idling(); },
+ 
+@@ -1220,6 +1220,11 @@ V86.prototype.mouse_set_enabled = function(enabled)
+ };
+ V86.prototype.mouse_set_status = V86.prototype.mouse_set_enabled;
+ 
++/** wpx: run the guest's clocks at `scale` x real time (see main.js) */
++V86.prototype.set_time_scale = function(scale) { v86.set_time_scale(scale); };
++V86.prototype.get_time_scale = function() { return v86.get_time_scale(); };
++V86.prototype.microtick = function() { return v86.microtick(); };
++
+ /**
+  * Enable or disable sending keyboard events to the emulated PS2 controller.
+  *
+diff --git a/src/main.js b/src/main.js
+index fcc588f0..1be79428 100644
+--- a/src/main.js
++++ b/src/main.js
+@@ -239,3 +239,22 @@ else
+ {
+     v86.microtick = Date.now;
+ }
++
++// wpx: time dilation. The guest's clocks (PIT, RTC, ACPI PM timer, APIC timer, TSC) all derive from
++// microtick; scaling it below 1 makes the guest see the emulated CPU as proportionally faster.
++{
++    const real_microtick = v86.microtick;
++    let scale = 1, real0 = 0, virt0 = 0;
++    v86.microtick = function()
++    {
++        return virt0 + (real_microtick() - real0) * scale;
++    };
++    v86.set_time_scale = function(s)
++    {
++        const r = real_microtick();
++        virt0 = virt0 + (r - real0) * scale;
++        real0 = r;
++        scale = s;
++    };
++    v86.get_time_scale = function() { return scale; };
++}

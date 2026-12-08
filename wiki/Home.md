@@ -28,6 +28,7 @@ The idea started from a tweet showing iOS 4.1 running in a browser. This project
 5. [VM Snapshot and Disk Delivery](VM-Snapshot-and-Disk-Delivery)
 6. [Hosting on Cloudflare](Hosting-on-Cloudflare)
 7. [Performance and Frame Rate](Performance-and-Frame-Rate)
+8. [Touch Input via Hyper-V](Touch-Input-via-Hyper-V)
 8. [Input: Why Taps Do Not Work](Input-Why-Taps-Do-Not-Work)
 9. [Dead Ends and Corrections](Dead-Ends-and-Corrections)
 10. [Reproducing the Build](Reproducing-the-Build)

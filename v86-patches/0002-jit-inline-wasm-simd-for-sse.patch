@@ -1,0 +1,894 @@
+From f1f3a372a25be7b544f2456fa5b6afde42db59e8 Mon Sep 17 00:00:00 2001
+From: Chinmay Kabi <chinmay.kabi@gmail.com>
+Date: Tue, 8 Dec 2026 07:12:08 -0800
+Subject: [PATCH] JIT: inline wasm SIMD for hot packed SSE ops instead of
+ helper calls
+
+- wasmgen: 0xFD SIMD opcodes, v128 load/store/const/shuffle
+- jit_simd.rs: v128 codegen for packed float arith/min/max/cmp/cvt, bitwise,
+  integer add/sub/mul/cmp, unpack/shuffle and shift-by-immediate ops
+- V86_SIMD_VERIFY=1 build: runs inline code and the original helper side by side
+  and counts mismatches (simd_verify_stat); V86_SIMD_INLINE=0 disables;
+  ops not exercised during verification are gated behind V86_SIMD_EXTRA=1
+---
+ src/rust/cpu/sse_instr.rs        |  71 +++++
+ src/rust/jit_instructions.rs     |  55 ++--
+ src/rust/jit_simd.rs             | 474 +++++++++++++++++++++++++++++++
+ src/rust/lib.rs                  |   1 +
+ src/rust/wasmgen/mod.rs          |   2 +-
+ src/rust/wasmgen/wasm_builder.rs |  39 +++
+ src/rust/wasmgen/wasm_opcodes.rs |  83 ++++++
+ 7 files changed, 694 insertions(+), 31 deletions(-)
+ create mode 100644 src/rust/jit_simd.rs
+
+diff --git a/src/rust/cpu/sse_instr.rs b/src/rust/cpu/sse_instr.rs
+index 8cacc28f..be56db98 100644
+--- a/src/rust/cpu/sse_instr.rs
++++ b/src/rust/cpu/sse_instr.rs
+@@ -359,3 +359,74 @@ pub unsafe fn sse_integer_round(f: f64) -> f64 {
+         return f.ceil();
+     };
+ }
++
++// ---- Verification of inline SIMD codegen (jit_simd.rs, built with V86_SIMD_VERIFY=1) ----
++// The JIT stores [dst before, inline result] here, restores dst, calls the original helper, then
++// calls simd_verify_check, which compares the helper's result with the inline result.
++
++#[repr(C, align(16))]
++pub struct SimdVerifyBuf(pub [u64; 4]);
++#[no_mangle]
++pub static mut simd_verify_buf: SimdVerifyBuf = SimdVerifyBuf([0; 4]);
++
++const VERIFY_SLOTS: usize = 256;
++// per op: id, executions, mismatches, mismatches where all differing 32-bit lanes are NaN in both
++static mut SIMD_VERIFY_STATS: [[u32; 4]; VERIFY_SLOTS] = [[0; 4]; VERIFY_SLOTS];
++const VERIFY_LOG: usize = 64;
++// per logged mismatch: id, dst before (4), src (4), inline (4), helper (4)
++#[no_mangle]
++pub static mut simd_verify_log: [[u32; 20]; VERIFY_LOG] = [[0; 20]; VERIFY_LOG];
++static mut SIMD_VERIFY_LOG_COUNT: usize = 0;
++
++fn is_nan32(x: u32) -> bool { x & 0x7F80_0000 == 0x7F80_0000 && x & 0x007F_FFFF != 0 }
++
++#[no_mangle]
++pub unsafe fn simd_verify_check(r: i32, id: i32) {
++    let helper = read_xmm128s(r).u32;
++    let buf = std::ptr::addr_of!(simd_verify_buf.0) as *const [u32; 8];
++    let buf = *buf;
++    let inline = [buf[4], buf[5], buf[6], buf[7]];
++    let mut slot = VERIFY_SLOTS - 1;
++    for i in 0..VERIFY_SLOTS {
++        if SIMD_VERIFY_STATS[i][0] == id as u32 || SIMD_VERIFY_STATS[i][1] == 0 {
++            slot = i;
++            break;
++        }
++    }
++    let st = &mut SIMD_VERIFY_STATS[slot];
++    st[0] = id as u32;
++    st[1] += 1;
++    if helper != inline {
++        st[2] += 1;
++        let nan_only = (0..4).all(|i| helper[i] == inline[i] || (is_nan32(helper[i]) && is_nan32(inline[i])));
++        if nan_only {
++            st[3] += 1;
++        }
++        if SIMD_VERIFY_LOG_COUNT < VERIFY_LOG {
++            let src = (*crate::cpu::global_pointers::sse_scratch_register).u32;
++            let e = &mut simd_verify_log[SIMD_VERIFY_LOG_COUNT];
++            e[0] = id as u32;
++            e[1..5].copy_from_slice(&buf[0..4]);
++            e[5..9].copy_from_slice(&src);
++            e[9..13].copy_from_slice(&inline);
++            e[13..17].copy_from_slice(&helper);
++            SIMD_VERIFY_LOG_COUNT += 1;
++        }
++    }
++}
++
++/// field 0..3 of slot i (id, executions, mismatches, nan-only mismatches); i = -1: log count;
++/// i = -2: address of the mismatch log
++#[no_mangle]
++pub unsafe fn simd_verify_stat(i: i32, field: i32) -> u32 {
++    if i == -1 {
++        return SIMD_VERIFY_LOG_COUNT as u32;
++    }
++    if i == -2 {
++        return std::ptr::addr_of!(simd_verify_log) as u32;
++    }
++    if i < 0 || i as usize >= VERIFY_SLOTS || field < 0 || field > 3 {
++        return 0;
++    }
++    SIMD_VERIFY_STATS[i as usize][field as usize]
++}
+diff --git a/src/rust/jit_instructions.rs b/src/rust/jit_instructions.rs
+index 1a5f2e02..db19f5b3 100644
+--- a/src/rust/jit_instructions.rs
++++ b/src/rust/jit_instructions.rs
+@@ -8,6 +8,7 @@ use crate::cpu::cpu::{
+ };
+ use crate::cpu::global_pointers;
+ use crate::gen;
++use crate::jit_simd;
+ use crate::jit::{Instruction, InstructionOperand, InstructionOperandDest, JitContext};
+ use crate::modrm::{jit_add_seg_offset, jit_add_seg_offset_no_override, ModrmByte};
+ use crate::prefix::{PREFIX_66, PREFIX_67, PREFIX_F2, PREFIX_F3};
+@@ -172,6 +173,10 @@ fn sse_read64_xmm_xmm(ctx: &mut JitContext, name: &str, r1: u32, r2: u32) {
+ }
+ 
+ fn sse_read128_xmm_mem(ctx: &mut JitContext, name: &str, modrm_byte: ModrmByte, r: u32) {
++    if jit_simd::simd_kind(name, 0).is_some() {
++        jit_simd::gen_xmm_mem(ctx, name, modrm_byte, r, None);
++        return;
++    }
+     let dest = global_pointers::sse_scratch_register as u32;
+     codegen::gen_modrm_resolve_safe_read128(ctx, modrm_byte, dest);
+     ctx.builder.const_i32(dest as i32);
+@@ -185,6 +190,10 @@ fn sse_read128_xmm_mem_imm(
+     r: u32,
+     imm: u32,
+ ) {
++    if jit_simd::simd_kind(name, imm).is_some() {
++        jit_simd::gen_xmm_mem(ctx, name, modrm_byte, r, Some(imm));
++        return;
++    }
+     let dest = global_pointers::sse_scratch_register as u32;
+     codegen::gen_modrm_resolve_safe_read128(ctx, modrm_byte, dest);
+     ctx.builder.const_i32(dest as i32);
+@@ -193,6 +202,9 @@ fn sse_read128_xmm_mem_imm(
+     ctx.builder.call_fn3(name);
+ }
+ fn sse_read128_xmm_xmm(ctx: &mut JitContext, name: &str, r1: u32, r2: u32) {
++    if jit_simd::gen_xmm_xmm(ctx, name, r1, r2, None) {
++        return;
++    }
+     // Make a copy to avoid aliasing problems: Called function expects a reg128, which must not
+     // alias with memory
+     codegen::gen_read_reg_xmm128_into_scratch(ctx, r1);
+@@ -202,6 +214,9 @@ fn sse_read128_xmm_xmm(ctx: &mut JitContext, name: &str, r1: u32, r2: u32) {
+     ctx.builder.call_fn2(name);
+ }
+ fn sse_read128_xmm_xmm_imm(ctx: &mut JitContext, name: &str, r1: u32, r2: u32, imm: u32) {
++    if jit_simd::gen_xmm_xmm(ctx, name, r1, r2, Some(imm)) {
++        return;
++    }
+     // Make a copy to avoid aliasing problems: Called function expects a reg128, which must not
+     // alias with memory
+     codegen::gen_read_reg_xmm128_into_scratch(ctx, r1);
+@@ -6683,83 +6698,63 @@ pub fn instr_660F71_2_mem_jit(ctx: &mut JitContext, _modrm_byte: ModrmByte, _imm
+     codegen::gen_trigger_ud(ctx);
+ }
+ pub fn instr_660F71_2_reg_jit(ctx: &mut JitContext, r: u32, imm8: u32) {
+-    ctx.builder.const_i32(r as i32);
+-    ctx.builder.const_i32(imm8 as i32);
+-    ctx.builder.call_fn2("instr_660F71_2_reg");
++    jit_simd::gen_shift_imm(ctx, "instr_660F71_2_reg", r, imm8);
+ }
+ pub fn instr_660F71_4_mem_jit(ctx: &mut JitContext, _modrm_byte: ModrmByte, _imm: u32) {
+     codegen::gen_trigger_ud(ctx);
+ }
+ pub fn instr_660F71_4_reg_jit(ctx: &mut JitContext, r: u32, imm8: u32) {
+-    ctx.builder.const_i32(r as i32);
+-    ctx.builder.const_i32(imm8 as i32);
+-    ctx.builder.call_fn2("instr_660F71_4_reg");
++    jit_simd::gen_shift_imm(ctx, "instr_660F71_4_reg", r, imm8);
+ }
+ pub fn instr_660F71_6_mem_jit(ctx: &mut JitContext, _modrm_byte: ModrmByte, _imm: u32) {
+     codegen::gen_trigger_ud(ctx);
+ }
+ pub fn instr_660F71_6_reg_jit(ctx: &mut JitContext, r: u32, imm8: u32) {
+-    ctx.builder.const_i32(r as i32);
+-    ctx.builder.const_i32(imm8 as i32);
+-    ctx.builder.call_fn2("instr_660F71_6_reg");
++    jit_simd::gen_shift_imm(ctx, "instr_660F71_6_reg", r, imm8);
+ }
+ 
+ pub fn instr_660F72_2_mem_jit(ctx: &mut JitContext, _modrm_byte: ModrmByte, _imm: u32) {
+     codegen::gen_trigger_ud(ctx);
+ }
+ pub fn instr_660F72_2_reg_jit(ctx: &mut JitContext, r: u32, imm8: u32) {
+-    ctx.builder.const_i32(r as i32);
+-    ctx.builder.const_i32(imm8 as i32);
+-    ctx.builder.call_fn2("instr_660F72_2_reg");
++    jit_simd::gen_shift_imm(ctx, "instr_660F72_2_reg", r, imm8);
+ }
+ pub fn instr_660F72_4_mem_jit(ctx: &mut JitContext, _modrm_byte: ModrmByte, _imm: u32) {
+     codegen::gen_trigger_ud(ctx);
+ }
+ pub fn instr_660F72_4_reg_jit(ctx: &mut JitContext, r: u32, imm8: u32) {
+-    ctx.builder.const_i32(r as i32);
+-    ctx.builder.const_i32(imm8 as i32);
+-    ctx.builder.call_fn2("instr_660F72_4_reg");
++    jit_simd::gen_shift_imm(ctx, "instr_660F72_4_reg", r, imm8);
+ }
+ pub fn instr_660F72_6_mem_jit(ctx: &mut JitContext, _modrm_byte: ModrmByte, _imm: u32) {
+     codegen::gen_trigger_ud(ctx);
+ }
+ pub fn instr_660F72_6_reg_jit(ctx: &mut JitContext, r: u32, imm8: u32) {
+-    ctx.builder.const_i32(r as i32);
+-    ctx.builder.const_i32(imm8 as i32);
+-    ctx.builder.call_fn2("instr_660F72_6_reg");
++    jit_simd::gen_shift_imm(ctx, "instr_660F72_6_reg", r, imm8);
+ }
+ 
+ pub fn instr_660F73_2_mem_jit(ctx: &mut JitContext, _modrm_byte: ModrmByte, _imm: u32) {
+     codegen::gen_trigger_ud(ctx);
+ }
+ pub fn instr_660F73_2_reg_jit(ctx: &mut JitContext, r: u32, imm8: u32) {
+-    ctx.builder.const_i32(r as i32);
+-    ctx.builder.const_i32(imm8 as i32);
+-    ctx.builder.call_fn2("instr_660F73_2_reg");
++    jit_simd::gen_shift_imm(ctx, "instr_660F73_2_reg", r, imm8);
+ }
+ pub fn instr_660F73_3_mem_jit(ctx: &mut JitContext, _modrm_byte: ModrmByte, _imm: u32) {
+     codegen::gen_trigger_ud(ctx);
+ }
+ pub fn instr_660F73_3_reg_jit(ctx: &mut JitContext, r: u32, imm8: u32) {
+-    ctx.builder.const_i32(r as i32);
+-    ctx.builder.const_i32(imm8 as i32);
+-    ctx.builder.call_fn2("instr_660F73_3_reg");
++    jit_simd::gen_shift_imm(ctx, "instr_660F73_3_reg", r, imm8);
+ }
+ pub fn instr_660F73_6_mem_jit(ctx: &mut JitContext, _modrm_byte: ModrmByte, _imm: u32) {
+     codegen::gen_trigger_ud(ctx);
+ }
+ pub fn instr_660F73_6_reg_jit(ctx: &mut JitContext, r: u32, imm8: u32) {
+-    ctx.builder.const_i32(r as i32);
+-    ctx.builder.const_i32(imm8 as i32);
+-    ctx.builder.call_fn2("instr_660F73_6_reg");
++    jit_simd::gen_shift_imm(ctx, "instr_660F73_6_reg", r, imm8);
+ }
+ pub fn instr_660F73_7_mem_jit(ctx: &mut JitContext, _modrm_byte: ModrmByte, _imm: u32) {
+     codegen::gen_trigger_ud(ctx);
+ }
+ pub fn instr_660F73_7_reg_jit(ctx: &mut JitContext, r: u32, imm8: u32) {
+-    ctx.builder.const_i32(r as i32);
+-    ctx.builder.const_i32(imm8 as i32);
+-    ctx.builder.call_fn2("instr_660F73_7_reg");
++    jit_simd::gen_shift_imm(ctx, "instr_660F73_7_reg", r, imm8);
+ }
+ 
+ pub fn instr_0F74_mem_jit(ctx: &mut JitContext, modrm_byte: ModrmByte, r: u32) {
+diff --git a/src/rust/jit_simd.rs b/src/rust/jit_simd.rs
+new file mode 100644
+index 00000000..710227b7
+--- /dev/null
++++ b/src/rust/jit_simd.rs
+@@ -0,0 +1,474 @@
++//! Inline wasm SIMD (v128) code generation for packed SSE instructions.
++//!
++//! Without this, the JIT emits a call to a Rust helper per packed SSE instruction (which copies the
++//! source into a scratch register, calls across the module boundary, and runs scalar code; some
++//! helpers, e.g. cvtps2dq, even call libm `round` per lane). Here the hot packed ops are emitted as
++//! a handful of v128 instructions operating directly on the xmm register file in memory.
++//!
++//! Semantics match the existing helpers (which this replaces) and x86:
++//! - minps/maxps use pmin/pmax with swapped operands: x86 returns the second (source) operand when
++//!   either input is NaN or both are zero, which is exactly `pmin(src, dst)` / `pmax(src, dst)`.
++//! - cvtps2dq is only inlined under round-to-nearest (MXCSR.RC == 0, checked at runtime); other
++//!   rounding modes fall back to the helper. Out-of-range and NaN inputs produce 0x80000000.
++//! - Shift counts larger than the element width produce 0 (logical) or sign fill (arithmetic).
++//!
++//! Build with V86_SIMD_INLINE=0 to disable, or V86_SIMD_VERIFY=1 to run both the inline code and
++//! the original helper for every inlined instruction and count mismatches (see
++//! cpu::sse_instr::simd_verify_check); the helper's result is kept in verify mode.
++
++use crate::codegen;
++use crate::cpu::global_pointers;
++use crate::jit::JitContext;
++use crate::modrm::ModrmByte;
++use crate::wasmgen::wasm_builder::WasmBuilder;
++use crate::wasmgen::wasm_opcodes as op;
++
++const fn env_flag(v: Option<&str>, default: bool) -> bool {
++    match v {
++        None => default,
++        Some(s) => !(s.len() == 0 || (s.len() == 1 && s.as_bytes()[0] == b'0')),
++    }
++}
++pub const SIMD_INLINE: bool = env_flag(option_env!("V86_SIMD_INLINE"), true);
++pub const SIMD_VERIFY: bool = env_flag(option_env!("V86_SIMD_VERIFY"), false);
++/// Also inline the ops that the WP8.1 workload never executed during verification (see VERIFIED)
++pub const SIMD_EXTRA: bool = env_flag(option_env!("V86_SIMD_EXTRA"), false);
++
++/// Ops cross-checked against the helpers on real guest data (V86_SIMD_VERIFY, ~1.3e9 checked
++/// executions, 0 mismatches), plus the bitwise siblings that emit the identical wasm op.
++/// Everything else in simd_kind is only enabled with V86_SIMD_EXTRA=1.
++const VERIFIED: &[&str] = &[
++    "instr_0F54", "instr_660F54", "instr_660FDB", "instr_0F55", "instr_660F55", "instr_660FDF",
++    "instr_0F56", "instr_660F56", "instr_660FEB", "instr_0F57", "instr_660F57", "instr_660FEF",
++    "instr_0F58", "instr_0F59", "instr_0F5B", "instr_0F5C", "instr_0F5D", "instr_0F5E",
++    "instr_0F5F", "instr_660F5B", "instr_0FC6", "instr_660F66", "instr_660F6C", "instr_660F6D",
++    "instr_660F76", "instr_660FD4", "instr_660FD5", "instr_660FF9", "instr_660FFA",
++    "instr_660FFD", "instr_660FFE",
++];
++
++#[derive(Clone, Copy)]
++pub enum SimdKind {
++    /// op(dst, src)
++    Bin(u32),
++    /// op(src, dst)
++    BinRev(u32),
++    /// op(src)
++    Un(u32),
++    /// shuffle(dst, src, lanes)
++    Shuffle([u8; 16]),
++    /// shuffle(src, src, lanes)
++    ShuffleSrc([u8; 16]),
++    Cvtps2dq,
++    Cvttps2dq,
++    Cmpps(u32),
++    /// shift dst by immediate: (op, count); count already validated (< lane width)
++    ShiftImm(u32, u32),
++    /// shuffle(dst, zero, lanes)
++    ShuffleZero([u8; 16]),
++    Zero,
++}
++use SimdKind::*;
++
++fn lanes32(l: [u8; 4]) -> [u8; 16] {
++    let mut r = [0; 16];
++    for i in 0..4 {
++        for k in 0..4 {
++            r[i * 4 + k] = l[i] * 4 + k as u8;
++        }
++    }
++    r
++}
++fn lanes16(l: [u8; 8]) -> [u8; 16] {
++    let mut r = [0; 16];
++    for i in 0..8 {
++        for k in 0..2 {
++            r[i * 2 + k] = l[i] * 2 + k as u8;
++        }
++    }
++    r
++}
++fn lanes64(l: [u8; 2]) -> [u8; 16] {
++    let mut r = [0; 16];
++    for i in 0..2 {
++        for k in 0..8 {
++            r[i * 8 + k] = l[i] * 8 + k as u8;
++        }
++    }
++    r
++}
++
++/// Ops with signature (source: reg128, r: i32[, imm8]) -- name is the helper's name
++pub fn simd_kind(name: &str, imm: u32) -> Option<SimdKind> {
++    if !SIMD_INLINE {
++        return None;
++    }
++    if !SIMD_EXTRA {
++        // cmpps: only eq/lt/le (predicates 0-2) were exercised
++        let ok = VERIFIED.contains(&name) || (name == "instr_0FC2" && imm & 7 <= 2);
++        if !ok {
++            return None;
++        }
++    }
++    let s = |x: u32| (imm >> x & 3) as u8;
++    Some(match name {
++        "instr_0F51" => Un(op::SIMD_F32X4_SQRT),
++        "instr_660F51" => Un(op::SIMD_F64X2_SQRT),
++        "instr_0F54" | "instr_660F54" | "instr_660FDB" => Bin(op::SIMD_V128_AND),
++        "instr_0F55" | "instr_660F55" | "instr_660FDF" => BinRev(op::SIMD_V128_ANDNOT),
++        "instr_0F56" | "instr_660F56" | "instr_660FEB" => Bin(op::SIMD_V128_OR),
++        "instr_0F57" | "instr_660F57" | "instr_660FEF" => Bin(op::SIMD_V128_XOR),
++        "instr_0F58" => Bin(op::SIMD_F32X4_ADD),
++        "instr_660F58" => Bin(op::SIMD_F64X2_ADD),
++        "instr_0F59" => Bin(op::SIMD_F32X4_MUL),
++        "instr_660F59" => Bin(op::SIMD_F64X2_MUL),
++        "instr_0F5C" => Bin(op::SIMD_F32X4_SUB),
++        "instr_660F5C" => Bin(op::SIMD_F64X2_SUB),
++        "instr_0F5E" => Bin(op::SIMD_F32X4_DIV),
++        "instr_660F5E" => Bin(op::SIMD_F64X2_DIV),
++        "instr_0F5D" => BinRev(op::SIMD_F32X4_PMIN),
++        "instr_660F5D" => BinRev(op::SIMD_F64X2_PMIN),
++        "instr_0F5F" => BinRev(op::SIMD_F32X4_PMAX),
++        "instr_660F5F" => BinRev(op::SIMD_F64X2_PMAX),
++        "instr_0F5B" => Un(op::SIMD_F32X4_CONVERT_I32X4_S),
++        "instr_660F5B" => Cvtps2dq,
++        "instr_F30F5B" => Cvttps2dq,
++        "instr_0FC2" => Cmpps(imm & 7),
++        "instr_0FC6" => Shuffle(lanes32([s(0), s(2), 4 + s(4), 4 + s(6)])),
++        "instr_660FC6" => Shuffle(lanes64([(imm & 1) as u8, 2 + (imm >> 1 & 1) as u8])),
++        "instr_0F15" => Shuffle(lanes32([2, 6, 3, 7])),
++        "instr_660F15" => Shuffle(lanes64([1, 3])),
++        "instr_660F60" => Shuffle([0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23]),
++        "instr_660F61" => Shuffle(lanes16([0, 8, 1, 9, 2, 10, 3, 11])),
++        "instr_660F68" => Shuffle([8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31]),
++        "instr_660F69" => Shuffle(lanes16([4, 12, 5, 13, 6, 14, 7, 15])),
++        "instr_660F6A" => Shuffle(lanes32([2, 6, 3, 7])),
++        "instr_660F6C" => Shuffle(lanes64([0, 2])),
++        "instr_660F6D" => Shuffle(lanes64([1, 3])),
++        "instr_660F70" => ShuffleSrc(lanes32([s(0), s(2), s(4), s(6)])),
++        "instr_F20F70" => ShuffleSrc(lanes16([s(0), s(2), s(4), s(6), 4, 5, 6, 7])),
++        "instr_F30F70" => ShuffleSrc(lanes16([0, 1, 2, 3, 4 + s(0), 4 + s(2), 4 + s(4), 4 + s(6)])),
++        "instr_F30F12" => ShuffleSrc(lanes32([0, 0, 2, 2])),
++        "instr_F30F16" => ShuffleSrc(lanes32([1, 1, 3, 3])),
++        "instr_660F63" => Bin(op::SIMD_I8X16_NARROW_I16X8_S),
++        "instr_660F67" => Bin(op::SIMD_I8X16_NARROW_I16X8_U),
++        "instr_660F6B" => Bin(op::SIMD_I16X8_NARROW_I32X4_S),
++        "instr_660F64" => Bin(op::SIMD_I8X16_GT_S),
++        "instr_660F65" => Bin(op::SIMD_I16X8_GT_S),
++        "instr_660F66" => Bin(op::SIMD_I32X4_GT_S),
++        "instr_660F74" => Bin(op::SIMD_I8X16_EQ),
++        "instr_660F75" => Bin(op::SIMD_I16X8_EQ),
++        "instr_660F76" => Bin(op::SIMD_I32X4_EQ),
++        "instr_660FD4" => Bin(op::SIMD_I64X2_ADD),
++        "instr_660FFB" => Bin(op::SIMD_I64X2_SUB),
++        "instr_660FD5" => Bin(op::SIMD_I16X8_MUL),
++        "instr_660FD8" => Bin(op::SIMD_I8X16_SUB_SAT_U),
++        "instr_660FD9" => Bin(op::SIMD_I16X8_SUB_SAT_U),
++        "instr_660FDA" => Bin(op::SIMD_I8X16_MIN_U),
++        "instr_660FDC" => Bin(op::SIMD_I8X16_ADD_SAT_U),
++        "instr_660FDD" => Bin(op::SIMD_I16X8_ADD_SAT_U),
++        "instr_660FDE" => Bin(op::SIMD_I8X16_MAX_U),
++        "instr_660FE0" => Bin(op::SIMD_I8X16_AVGR_U),
++        "instr_660FE3" => Bin(op::SIMD_I16X8_AVGR_U),
++        "instr_660FE8" => Bin(op::SIMD_I8X16_SUB_SAT_S),
++        "instr_660FE9" => Bin(op::SIMD_I16X8_SUB_SAT_S),
++        "instr_660FEA" => Bin(op::SIMD_I16X8_MIN_S),
++        "instr_660FEC" => Bin(op::SIMD_I8X16_ADD_SAT_S),
++        "instr_660FED" => Bin(op::SIMD_I16X8_ADD_SAT_S),
++        "instr_660FEE" => Bin(op::SIMD_I16X8_MAX_S),
++        "instr_660FF5" => Bin(op::SIMD_I32X4_DOT_I16X8_S),
++        "instr_660FF8" => Bin(op::SIMD_I8X16_SUB),
++        "instr_660FF9" => Bin(op::SIMD_I16X8_SUB),
++        "instr_660FFA" => Bin(op::SIMD_I32X4_SUB),
++        "instr_660FFC" => Bin(op::SIMD_I8X16_ADD),
++        "instr_660FFD" => Bin(op::SIMD_I16X8_ADD),
++        "instr_660FFE" => Bin(op::SIMD_I32X4_ADD),
++        _ => return None,
++    })
++}
++
++/// Ops with signature (r: i32, imm8: i32): shifts by immediate
++pub fn simd_shift_kind(name: &str, imm: u32) -> Option<SimdKind> {
++    if !SIMD_INLINE {
++        return None;
++    }
++    if !SIMD_EXTRA && matches!(name, "instr_660F73_2_reg" | "instr_660F73_6_reg" | "instr_660F73_7_reg") {
++        return None; // not exercised during verification
++    }
++    let logical = |op: u32, width: u32| if imm >= width { Zero } else { ShiftImm(op, imm) };
++    let arith = |op: u32, width: u32| ShiftImm(op, if imm >= width { width - 1 } else { imm });
++    Some(match name {
++        "instr_660F71_2_reg" => logical(op::SIMD_I16X8_SHR_U, 16),
++        "instr_660F71_4_reg" => arith(op::SIMD_I16X8_SHR_S, 16),
++        "instr_660F71_6_reg" => logical(op::SIMD_I16X8_SHL, 16),
++        "instr_660F72_2_reg" => logical(op::SIMD_I32X4_SHR_U, 32),
++        "instr_660F72_4_reg" => arith(op::SIMD_I32X4_SHR_S, 32),
++        "instr_660F72_6_reg" => logical(op::SIMD_I32X4_SHL, 32),
++        "instr_660F73_2_reg" => logical(op::SIMD_I64X2_SHR_U, 64),
++        "instr_660F73_6_reg" => logical(op::SIMD_I64X2_SHL, 64),
++        "instr_660F73_3_reg" => {
++            // psrldq: result[i] = dst[i + imm] or 0
++            let mut l = [16u8; 16];
++            for i in 0..16 {
++                if i + imm < 16 {
++                    l[i as usize] = (i + imm) as u8;
++                }
++            }
++            ShuffleZero(l)
++        },
++        "instr_660F73_7_reg" => {
++            // pslldq: result[i] = dst[i - imm] or 0
++            let mut l = [16u8; 16];
++            for i in 0..16 {
++                if i >= imm {
++                    l[i as usize] = (i - imm) as u8;
++                }
++            }
++            ShuffleZero(l)
++        },
++        _ => return None,
++    })
++}
++
++/// Push the v128 result of `kind` applied to the registers at the given addresses
++fn emit(b: &mut WasmBuilder, kind: SimdKind, dst: u32, src: u32) {
++    match kind {
++        Bin(o) => {
++            b.load_fixed_v128(dst);
++            b.load_fixed_v128(src);
++            b.simd_op(o);
++        },
++        BinRev(o) => {
++            b.load_fixed_v128(src);
++            b.load_fixed_v128(dst);
++            b.simd_op(o);
++        },
++        Un(o) => {
++            b.load_fixed_v128(src);
++            b.simd_op(o);
++        },
++        Shuffle(l) => {
++            b.load_fixed_v128(dst);
++            b.load_fixed_v128(src);
++            b.shuffle_i8x16(l);
++        },
++        ShuffleSrc(l) => {
++            b.load_fixed_v128(src);
++            b.load_fixed_v128(src);
++            b.shuffle_i8x16(l);
++        },
++        Cvtps2dq | Cvttps2dq => {
++            let nearest = matches!(kind, Cvtps2dq);
++            // bitselect(trunc_sat(x), 0x80000000, x < 2^31): NaN and x >= 2^31 give 0x80000000;
++            // x <= -2^31 saturates to 0x80000000 already
++            b.load_fixed_v128(src);
++            if nearest {
++                b.simd_op(op::SIMD_F32X4_NEAREST);
++            }
++            b.simd_op(op::SIMD_I32X4_TRUNC_SAT_F32X4_S);
++            b.const_v128_i32x4(0x80000000u32 as i32);
++            b.load_fixed_v128(src);
++            if nearest {
++                b.simd_op(op::SIMD_F32X4_NEAREST);
++            }
++            b.const_v128_i32x4(0x4F000000); // 2147483648.0f32
++            b.simd_op(op::SIMD_F32X4_LT);
++            b.simd_op(op::SIMD_V128_BITSELECT);
++        },
++        Cmpps(p) => match p {
++            0 | 1 | 2 | 4 | 5 | 6 => {
++                b.load_fixed_v128(dst);
++                b.load_fixed_v128(src);
++                b.simd_op(match p {
++                    0 => op::SIMD_F32X4_EQ,
++                    1 | 5 => op::SIMD_F32X4_LT,
++                    2 | 6 => op::SIMD_F32X4_LE,
++                    _ => op::SIMD_F32X4_NE,
++                });
++                if p == 5 || p == 6 {
++                    b.simd_op(op::SIMD_V128_NOT);
++                }
++            },
++            3 | 7 => {
++                // unord: dst != dst | src != src; ord: dst == dst & src == src
++                let (c, j) = if p == 3 {
++                    (op::SIMD_F32X4_NE, op::SIMD_V128_OR)
++                }
++                else {
++                    (op::SIMD_F32X4_EQ, op::SIMD_V128_AND)
++                };
++                b.load_fixed_v128(dst);
++                b.load_fixed_v128(dst);
++                b.simd_op(c);
++                b.load_fixed_v128(src);
++                b.load_fixed_v128(src);
++                b.simd_op(c);
++                b.simd_op(j);
++            },
++            _ => dbg_assert!(false),
++        },
++        ShiftImm(o, n) => {
++            b.load_fixed_v128(dst);
++            b.const_i32(n as i32);
++            b.simd_op(o);
++        },
++        ShuffleZero(l) => {
++            b.load_fixed_v128(dst);
++            b.const_v128([0; 16]);
++            b.shuffle_i8x16(l);
++        },
++        Zero => {
++            b.const_v128([0; 16]);
++        },
++    }
++}
++
++fn copy_v128(b: &mut WasmBuilder, to: u32, from: u32) {
++    b.const_i32(to as i32);
++    b.load_fixed_v128(from);
++    b.store_v128(0);
++}
++
++fn verify_buf() -> u32 { std::ptr::addr_of!(crate::cpu::sse_instr::simd_verify_buf) as u32 }
++
++fn verify_id(name: &str, imm: Option<u32>) -> i32 {
++    // e.g. "instr_660F5B" -> 0x660F5B, "instr_660F71_2_reg" -> 0x660F71 | 2 << 24; imm in bits 24..31
++    let hex: String = name[6..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
++    let mut id = i32::from_str_radix(&hex, 16).unwrap_or(0) & 0xFFFFFF;
++    if let Some(g) = name[6..].split('_').nth(1) {
++        id |= (g.parse::<i32>().unwrap_or(0) & 7) << 24;
++    }
++    if let Some(imm) = imm {
++        id |= ((imm & 0x1F) as i32) << 27;
++    }
++    id
++}
++
++/// dst_reg = kind(dst_reg, src_addr). In verify mode src_addr must be the scratch register.
++fn gen_to_dst(
++    ctx: &mut JitContext,
++    name: &str,
++    imm: Option<u32>,
++    kind: SimdKind,
++    src_addr: u32,
++    r: u32,
++) {
++    let dst = global_pointers::get_reg_xmm_offset(r);
++    let scratch = global_pointers::sse_scratch_register as u32;
++    if SIMD_VERIFY {
++        dbg_assert!(src_addr == scratch);
++        let save = verify_buf();
++        let res = save + 16;
++        copy_v128(ctx.builder, save, dst);
++        ctx.builder.const_i32(dst as i32);
++        emit(ctx.builder, kind, dst, src_addr);
++        ctx.builder.store_v128(0);
++        copy_v128(ctx.builder, res, dst);
++        copy_v128(ctx.builder, dst, save);
++        ctx.builder.const_i32(scratch as i32);
++        ctx.builder.const_i32(r as i32);
++        match imm {
++            Some(imm) => {
++                ctx.builder.const_i32(imm as i32);
++                ctx.builder.call_fn3(name);
++            },
++            None => ctx.builder.call_fn2(name),
++        }
++        ctx.builder.const_i32(r as i32);
++        ctx.builder.const_i32(verify_id(name, imm));
++        ctx.builder.call_fn2("simd_verify_check");
++        return;
++    }
++
++    let guard_rc = matches!(kind, Cvtps2dq);
++    if guard_rc {
++        // inline only under round-to-nearest
++        ctx.builder.load_fixed_i32(global_pointers::mxcsr as u32);
++        ctx.builder.const_i32(0x6000);
++        ctx.builder.and_i32();
++        ctx.builder.eqz_i32();
++        ctx.builder.if_void();
++    }
++    ctx.builder.const_i32(dst as i32);
++    emit(ctx.builder, kind, dst, src_addr);
++    ctx.builder.store_v128(0);
++    if guard_rc {
++        ctx.builder.else_();
++        if src_addr != scratch {
++            copy_v128(ctx.builder, scratch, src_addr);
++        }
++        ctx.builder.const_i32(scratch as i32);
++        ctx.builder.const_i32(r as i32);
++        dbg_assert!(imm.is_none());
++        ctx.builder.call_fn2(name);
++        ctx.builder.block_end();
++    }
++}
++
++/// Try to emit `name` (r2 = op(r2, r1)) inline. Returns false if not supported.
++pub fn gen_xmm_xmm(ctx: &mut JitContext, name: &str, r1: u32, r2: u32, imm: Option<u32>) -> bool {
++    let kind = match simd_kind(name, imm.unwrap_or(0)) {
++        Some(k) => k,
++        None => return false,
++    };
++    let src = if SIMD_VERIFY {
++        codegen::gen_read_reg_xmm128_into_scratch(ctx, r1);
++        global_pointers::sse_scratch_register as u32
++    }
++    else {
++        global_pointers::get_reg_xmm_offset(r1)
++    };
++    gen_to_dst(ctx, name, imm, kind, src, r2);
++    true
++}
++
++/// Try to emit `name` (r = op(r, mem128)) inline. Returns false if not supported.
++pub fn gen_xmm_mem(
++    ctx: &mut JitContext,
++    name: &str,
++    modrm_byte: ModrmByte,
++    r: u32,
++    imm: Option<u32>,
++) -> bool {
++    let kind = match simd_kind(name, imm.unwrap_or(0)) {
++        Some(k) => k,
++        None => return false,
++    };
++    let scratch = global_pointers::sse_scratch_register as u32;
++    codegen::gen_modrm_resolve_safe_read128(ctx, modrm_byte, scratch);
++    gen_to_dst(ctx, name, imm, kind, scratch, r);
++    true
++}
++
++/// Shift xmm register r by immediate (660F71/72/73 groups), inline if possible, else helper call
++pub fn gen_shift_imm(ctx: &mut JitContext, name: &str, r: u32, imm8: u32) {
++    let kind = match simd_shift_kind(name, imm8) {
++        Some(k) => k,
++        None => {
++            ctx.builder.const_i32(r as i32);
++            ctx.builder.const_i32(imm8 as i32);
++            ctx.builder.call_fn2(name);
++            return;
++        },
++    };
++    let dst = global_pointers::get_reg_xmm_offset(r);
++    if SIMD_VERIFY {
++        let save = verify_buf();
++        let res = save + 16;
++        copy_v128(ctx.builder, save, dst);
++        ctx.builder.const_i32(dst as i32);
++        emit(ctx.builder, kind, dst, dst);
++        ctx.builder.store_v128(0);
++        copy_v128(ctx.builder, res, dst);
++        copy_v128(ctx.builder, dst, save);
++        ctx.builder.const_i32(r as i32);
++        ctx.builder.const_i32(imm8 as i32);
++        ctx.builder.call_fn2(name);
++        ctx.builder.const_i32(r as i32);
++        ctx.builder.const_i32(verify_id(name, Some(imm8)));
++        ctx.builder.call_fn2("simd_verify_check");
++        return;
++    }
++    ctx.builder.const_i32(dst as i32);
++    emit(ctx.builder, kind, dst, dst);
++    ctx.builder.store_v128(0);
++}
+diff --git a/src/rust/lib.rs b/src/rust/lib.rs
+index 0027145c..8b59420b 100644
+--- a/src/rust/lib.rs
++++ b/src/rust/lib.rs
+@@ -17,6 +17,7 @@ mod cpu_context;
+ mod gen;
+ mod jit;
+ mod jit_instructions;
++mod jit_simd;
+ mod leb;
+ mod modrm;
+ mod opstats;
+diff --git a/src/rust/wasmgen/mod.rs b/src/rust/wasmgen/mod.rs
+index 568314bc..84573210 100644
+--- a/src/rust/wasmgen/mod.rs
++++ b/src/rust/wasmgen/mod.rs
+@@ -1,2 +1,2 @@
+ pub mod wasm_builder;
+-mod wasm_opcodes;
++pub mod wasm_opcodes;
+diff --git a/src/rust/wasmgen/wasm_builder.rs b/src/rust/wasmgen/wasm_builder.rs
+index b4139dda..23704e7f 100644
+--- a/src/rust/wasmgen/wasm_builder.rs
++++ b/src/rust/wasmgen/wasm_builder.rs
+@@ -973,6 +973,45 @@ impl WasmBuilder {
+         self.call_fn(name, FunctionType::FN4_I32_I64_I64_I32_RET)
+     }
+ 
++    // --- SIMD (v128) ---
++    pub fn simd_op(&mut self, sub_opcode: u32) {
++        self.instruction_body.push(op::OP_SIMD_PREFIX);
++        write_leb_u32(&mut self.instruction_body, sub_opcode);
++    }
++    /// v128.load from (address on stack + byte_offset); alignment hint 16
++    pub fn load_v128(&mut self, byte_offset: u32) {
++        self.simd_op(op::SIMD_V128_LOAD);
++        self.instruction_body.push(4); // log2(16)
++        write_leb_u32(&mut self.instruction_body, byte_offset);
++    }
++    /// v128.store: stack is [address, value]
++    pub fn store_v128(&mut self, byte_offset: u32) {
++        self.simd_op(op::SIMD_V128_STORE);
++        self.instruction_body.push(4);
++        write_leb_u32(&mut self.instruction_body, byte_offset);
++    }
++    pub fn load_fixed_v128(&mut self, addr: u32) {
++        self.const_i32(addr as i32);
++        self.load_v128(0);
++    }
++    pub fn const_v128(&mut self, bytes: [u8; 16]) {
++        self.simd_op(op::SIMD_V128_CONST);
++        self.instruction_body.extend_from_slice(&bytes);
++    }
++    pub fn const_v128_i32x4(&mut self, v: i32) {
++        let b = v.to_le_bytes();
++        let mut bytes = [0u8; 16];
++        for i in 0..16 {
++            bytes[i] = b[i % 4];
++        }
++        self.const_v128(bytes);
++    }
++    /// i8x16.shuffle with lane indices (0..15 select from first operand, 16..31 from second)
++    pub fn shuffle_i8x16(&mut self, lanes: [u8; 16]) {
++        self.simd_op(op::SIMD_I8X16_SHUFFLE);
++        self.instruction_body.extend_from_slice(&lanes);
++    }
++
+     pub fn unreachable(&mut self) { self.instruction_body.push(op::OP_UNREACHABLE) }
+ 
+     pub fn instruction_body_length(&self) -> u32 { self.instruction_body.len() as u32 }
+diff --git a/src/rust/wasmgen/wasm_opcodes.rs b/src/rust/wasmgen/wasm_opcodes.rs
+index d50f9929..76491bc7 100644
+--- a/src/rust/wasmgen/wasm_opcodes.rs
++++ b/src/rust/wasmgen/wasm_opcodes.rs
+@@ -219,3 +219,86 @@ c!(MEM_NO_ALIGN, 0);
+ c!(MEM_ALIGN16, 1);
+ c!(MEM_ALIGN32, 2);
+ c!(MEM_ALIGN64, 3);
++
++// SIMD (0xFD prefix). Sub-opcodes are LEB128-encoded u32 after the prefix.
++c!(OP_SIMD_PREFIX, 0xfd);
++macro_rules! s {
++    ($x:ident, $y:expr) => {
++        #[allow(dead_code)]
++        pub const $x: u32 = $y;
++    };
++}
++s!(SIMD_V128_LOAD, 0x00);
++s!(SIMD_V128_STORE, 0x0b);
++s!(SIMD_V128_CONST, 0x0c);
++s!(SIMD_I8X16_SHUFFLE, 0x0d);
++s!(SIMD_I8X16_EQ, 0x23);
++s!(SIMD_I8X16_GT_S, 0x27);
++s!(SIMD_I16X8_EQ, 0x2d);
++s!(SIMD_I16X8_GT_S, 0x31);
++s!(SIMD_I32X4_EQ, 0x37);
++s!(SIMD_I32X4_GT_S, 0x3b);
++s!(SIMD_F32X4_EQ, 0x41);
++s!(SIMD_F32X4_NE, 0x42);
++s!(SIMD_F32X4_LT, 0x43);
++s!(SIMD_F32X4_GT, 0x44);
++s!(SIMD_F32X4_LE, 0x45);
++s!(SIMD_F32X4_GE, 0x46);
++s!(SIMD_V128_NOT, 0x4d);
++s!(SIMD_V128_AND, 0x4e);
++s!(SIMD_V128_ANDNOT, 0x4f);
++s!(SIMD_V128_OR, 0x50);
++s!(SIMD_V128_XOR, 0x51);
++s!(SIMD_V128_BITSELECT, 0x52);
++s!(SIMD_I8X16_NARROW_I16X8_S, 0x65);
++s!(SIMD_I8X16_NARROW_I16X8_U, 0x66);
++s!(SIMD_F32X4_NEAREST, 0x6a);
++s!(SIMD_I8X16_ADD, 0x6e);
++s!(SIMD_I8X16_ADD_SAT_S, 0x6f);
++s!(SIMD_I8X16_ADD_SAT_U, 0x70);
++s!(SIMD_I8X16_SUB, 0x71);
++s!(SIMD_I8X16_SUB_SAT_S, 0x72);
++s!(SIMD_I8X16_SUB_SAT_U, 0x73);
++s!(SIMD_I8X16_MIN_U, 0x77);
++s!(SIMD_I8X16_MAX_U, 0x79);
++s!(SIMD_I8X16_AVGR_U, 0x7b);
++s!(SIMD_I16X8_NARROW_I32X4_S, 0x85);
++s!(SIMD_I16X8_SHL, 0x8b);
++s!(SIMD_I16X8_SHR_S, 0x8c);
++s!(SIMD_I16X8_SHR_U, 0x8d);
++s!(SIMD_I16X8_ADD, 0x8e);
++s!(SIMD_I16X8_ADD_SAT_S, 0x8f);
++s!(SIMD_I16X8_ADD_SAT_U, 0x90);
++s!(SIMD_I16X8_SUB, 0x91);
++s!(SIMD_I16X8_SUB_SAT_S, 0x92);
++s!(SIMD_I16X8_SUB_SAT_U, 0x93);
++s!(SIMD_I16X8_MUL, 0x95);
++s!(SIMD_I16X8_MIN_S, 0x96);
++s!(SIMD_I16X8_MAX_S, 0x98);
++s!(SIMD_I16X8_AVGR_U, 0x9b);
++s!(SIMD_I32X4_SHL, 0xab);
++s!(SIMD_I32X4_SHR_S, 0xac);
++s!(SIMD_I32X4_SHR_U, 0xad);
++s!(SIMD_I32X4_ADD, 0xae);
++s!(SIMD_I32X4_SUB, 0xb1);
++s!(SIMD_I32X4_DOT_I16X8_S, 0xba);
++s!(SIMD_I64X2_SHL, 0xcb);
++s!(SIMD_I64X2_SHR_U, 0xcd);
++s!(SIMD_I64X2_ADD, 0xce);
++s!(SIMD_I64X2_SUB, 0xd1);
++s!(SIMD_F32X4_SQRT, 0xe3);
++s!(SIMD_F32X4_ADD, 0xe4);
++s!(SIMD_F32X4_SUB, 0xe5);
++s!(SIMD_F32X4_MUL, 0xe6);
++s!(SIMD_F32X4_DIV, 0xe7);
++s!(SIMD_F32X4_PMIN, 0xea);
++s!(SIMD_F32X4_PMAX, 0xeb);
++s!(SIMD_F64X2_SQRT, 0xef);
++s!(SIMD_F64X2_ADD, 0xf0);
++s!(SIMD_F64X2_SUB, 0xf1);
++s!(SIMD_F64X2_MUL, 0xf2);
++s!(SIMD_F64X2_DIV, 0xf3);
++s!(SIMD_F64X2_PMIN, 0xf6);
++s!(SIMD_F64X2_PMAX, 0xf7);
++s!(SIMD_I32X4_TRUNC_SAT_F32X4_S, 0xf8);
++s!(SIMD_F32X4_CONVERT_I32X4_S, 0xfa);
+-- 
+2.54.0.windows.1
+

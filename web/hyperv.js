@@ -176,8 +176,10 @@ class HyperV {
   }
   rdmsr_high() { return this.rd_high | 0; }
 
+  now_ms() { return this.emulator.microtick ? this.emulator.microtick() : performance.now(); }   // guest clock (may be time-scaled)
+
   ref_time() {   // 100 ns units, monotonic
-    const t = Math.floor(performance.now() * 10000) + this.ref_offset;
+    const t = Math.floor(this.now_ms() * 10000) + this.ref_offset;
     if (this.last_ref !== undefined && t < this.last_ref) { this.ref_offset += this.last_ref - t; return this.last_ref; }
     this.last_ref = t;
     return t;
@@ -619,7 +621,7 @@ class HyperV {
   }
   set_state(s) {
     this.msr = s.msr; this.version = s.version;
-    this.last_ref = undefined; this.ref_offset = s.ref - Math.floor(performance.now() * 10000);
+    this.last_ref = undefined; this.ref_offset = s.ref - Math.floor(this.now_ms() * 10000);
     if (s.stimers) { this.stimers = s.stimers; for (let k = 0; k < 4; k++) this.arm_stimer(k); } this.interrupt_page = s.interrupt_page; this.connected = s.connected;
     this.gpadls = new Map(s.gpadls);
     s.devices.forEach((ds, k) => this.devices[k] && this.devices[k].set_state(ds));
