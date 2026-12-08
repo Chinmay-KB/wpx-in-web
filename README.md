@@ -4,7 +4,8 @@ Proof of concept: run **Windows Phone 8.1** in a web browser.
 
 Non-commercial, research/PoC only. No Microsoft images are stored in this repo.
 
-Live demo: https://wpx.chinmaykabi.com (view, scroll and tap tiles; apps do not open yet, see limitations)
+Live demo: https://wpx.chinmaykabi.com (view + scroll; tap support is built and verified locally, and goes live with
+the next snapshot upload, see status)
 
 ## How it works
 
@@ -28,21 +29,26 @@ the image only takes absolute input through its own Hyper-V drivers (`web/hyperv
 | Snapshot restore (gzip parts + DecompressionStream) | done (~10 s download, Start screen in seconds) |
 | Hosted on Cloudflare (Worker + R2) | done |
 | Scrolling the Start screen | works |
-| Tapping tiles (absolute touch via emulated VMBus + synthetic HID) | **works**: the tapped tile presses and its launch animation plays |
+| Tapping tiles (absolute touch via emulated VMBus + synthetic HID) | **works locally** (the tapped tile presses and its app process starts); live once the Hyper-V snapshot is uploaded |
 | Opening apps | **not working**: apps start, then the Start screen returns |
-| Frame rate | ~1.5 fps while dragging, ~2.4 fps while settling (about **3x** the stock v86), see below |
+| Frame rate | ~3 fps while dragging, ~4 fps while settling (about **2x** the stock v86), see below |
 
 ## Limitations and known causes
 
 **Frame rate (measured).** There is no GPU here, so Windows Phone draws its whole UI in software (about 70 M guest
 instructions per frame). Stock v86 spent about 40% of its time in per-instruction SSE helper calls; the patched JIT now
 emits WebAssembly SIMD for the hot packed SSE instructions (`v86-patches/0002`, verified against the helpers on
-1.26 billion executions with 0 mismatches). Same machine, same snapshot, interleaved headless runs (9 phases each):
+1.26 billion executions with 0 mismatches). Same machine and snapshot, quiet machine, interleaved headless runs
+(`tools/cdp_profile.py`, 6 phases each):
 
-| | stock v86 (npm) | patched |
-|---|---|---|
-| dragging | 0.41 fps, 28 M instr/s | **1.49 fps**, 98 M instr/s |
-| settling after a drag | 0.94 fps, 63 M instr/s | **2.39 fps**, 155 M instr/s |
+| | stock v86 (npm) | patched | gain |
+|---|---|---|---|
+| dragging | 1.50 fps, 98 M instr/s | **3.08 fps**, 195 M instr/s | 2.0x |
+| settling after a drag | 2.15 fps, 141 M instr/s | **3.95 fps**, 252 M instr/s | 1.8x |
+
+The live site measured 2.9-3.5 fps dragging and 3.5-4.0 fps settling after the deploy (1.3-1.6 / 1.6-2.3 before).
+When the host CPU is busy with other work the gap widens (2.5-3.6x measured), because the patched build does the
+same work with fewer host instructions.
 
 Details and the remaining ideas are in the wiki's
 [Performance and Frame Rate](https://github.com/Chinmay-KB/wpx-in-web/wiki/Performance-and-Frame-Rate) page.

@@ -10,19 +10,22 @@ and/or/andn/xor, integer add/sub/mul/compare, unpacks, shufps and the shift-by-i
 
 - **Correctness:** a verify build ran inline code and the original helper side by side on real guest data during a
   drag: 1,260,864,388 executions over 41 opcode variants, **0 mismatches**. Snapshot restore renders identically.
-- **Speed** (same machine and snapshot, headless Edge, interleaved runs, 9 phases each, `tools/cdp_profile.py`):
+- **Speed** (same machine and snapshot, quiet machine, headless Edge, interleaved runs, 6 phases each,
+  `tools/cdp_profile.py`):
 
 | Phase | stock v86 (npm) | patched | gain |
 |---|---|---|---|
-| dragging | 0.41 fps, 27.9 M instr/s | **1.49 fps**, 97.9 M instr/s | 3.6x |
-| settling | 0.94 fps, 63.4 M instr/s | **2.39 fps**, 154.9 M instr/s | 2.5x |
+| dragging | 1.50 fps, 98 M instr/s | **3.08 fps**, 195 M instr/s | 2.0x |
+| settling | 2.15 fps, 141 M instr/s | **3.95 fps**, 252 M instr/s | 1.8x |
 
-  The pre-SIMD fork built with the same toolchain measured like stock v86, so the gain is the SIMD change.
-  `wasm-opt -O2` on top did not help (2.17 fps settling).
-- After the change none of the old SSE helpers appear in the profile; the largest item while dragging is now
-  *idle*: the guest halts 30-50% of the time during a drag (also with stock v86 and with PS/2 input).
-- **Tried and rejected:** running the guest clock faster than real time (`?timescale=2/3`) lowers fps further, so the
-  drag idling is not a timer wait that can be shortened that way.
+  - The live site measured 2.9-3.5 fps dragging and 3.5-4.0 fps settling after the deploy.
+  - An earlier set of runs, taken while other emulators were busy on the same machine, showed bigger gaps (3.6x
+    dragging, 2.5x settling; 9 phases each). The quiet numbers above are the ones to quote.
+  - The pre-SIMD fork built with the same toolchain measured like stock v86, so the gain is the SIMD change.
+  - `wasm-opt -O2` on top did not help.
+- After the change none of the old SSE helpers appear in the profile.
+- **Time scaling** (`?timescale=2/3`, guest clock faster than real time): inconclusive. The first run (busy machine)
+  was worse; the second had the best settling numbers of the set. Not enabled.
 
 The text below is the original analysis.
 
