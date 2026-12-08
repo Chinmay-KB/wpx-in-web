@@ -14,7 +14,13 @@ Details in [Input](Input-Why-Taps-Do-Not-Work).
 
 ## 2. Frame rate
 
-About 1-2 screen updates per second while scrolling, because the guest rasterizes its UI in software and v86 emulates all of it. Candidates: lower the guest resolution or colour depth offline, reduce animations, a faster emulator. Details in [Performance and Frame Rate](Performance-and-Frame-Rate).
+About 1.3-1.6 screen updates per second while scrolling. The guest draws its UI in software, and about 40% of host CPU goes into v86's slow emulation of SSE vector instructions. Options, without changing what the phone shows:
+
+- inline WebAssembly SIMD for SSE in a v86 fork (about 1.5-2x);
+- warming the JIT behind the loading screen;
+- longer term, a WebGPU-backed virtual GPU.
+
+Details in [Performance and Frame Rate](Performance-and-Frame-Rate).
 
 ## 3. Smaller improvements
 

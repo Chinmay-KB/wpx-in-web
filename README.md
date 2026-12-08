@@ -32,11 +32,13 @@ an x86 emulator compiled to WebAssembly, using plain BIOS/IDE/VGA hardware model
 
 ## Limitations and known causes
 
-**Frame rate (measured).** Idle the guest uses ~3 M instructions/s and draws nothing. While scrolling it uses
-90-150 M instructions/s (v86's ceiling on the test machine) but produces only 1-2 screen updates/s.
-Windows Phone has no GPU here, so the guest rasterizes the whole UI in software and v86 has to emulate all of it.
-This is inherent to emulating the UI in software, not a page bug. Possible (unproven) mitigations: lower guest
-resolution or colour depth, fewer animations, a faster emulator.
+**Frame rate (measured).** About 1.3-1.6 screen updates/s while scrolling, at about 70 M guest instructions per frame.
+There is no GPU here, so Windows Phone draws its whole UI in software. The host CPU profile shows about 40% of the time
+in v86's helper functions for SSE vector instructions, which v86 emulates with one function call each. The screen copy,
+input handling and page are each under 1%. Options are listed in the wiki's
+[Performance and Frame Rate](https://github.com/Chinmay-KB/wpx-in-web/wiki/Performance-and-Frame-Rate) page.
+The main ones are inline WebAssembly SIMD for SSE in a v86 fork (about 1.5-2x) and warming the JIT behind the
+loading screen. Measure with `tools/cdp_profile.py`.
 
 **Input.** v86 gives the guest a *relative* PS/2 mouse and WP draws no cursor, so the guest's pointer drifts away from
 the real mouse. Drags scroll, but a click lands wherever the invisible pointer is. Taps on a tile did nothing even
@@ -53,7 +55,7 @@ is simply idle when nothing is happening, and it does respond to the mouse (scro
 - `web/` the page (`index.html`), dev server (`server.py`, Range support, same chunk URLs as the Worker), v86 BIOS files
 - `cloudflare/worker.js` Worker serving the site, snapshot parts and disk chunks from R2
 - `tools/` VHD to raw conversion, MBR/EBR parsing, QMP screenshots, chunk/snapshot upload scripts,
-  and DevTools-protocol checks (`cdp_check.py`, `cdp_perf.py`)
+  and DevTools-protocol checks (`cdp_check.py`, `cdp_perf.py`, `cdp_profile.py`)
 - `docs/FINDINGS.md` detailed notes
 
 ## Reproducing (high level)
